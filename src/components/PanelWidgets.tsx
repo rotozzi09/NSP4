@@ -1,4 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { useMidiTargetProps } from '../context/MidiLearnContext';
+import { MidiTargetParam } from '../types/nord';
 
 export type KnobScale =
   | '0-10'
@@ -22,6 +24,7 @@ interface KnobProps {
   morphOn?: boolean;
   extraBottom?: React.ReactNode;
   title?: string;
+  midiTarget?: MidiTargetParam;
 }
 
 function polar(cx: number, cy: number, deg: number, r: number): [number, number] {
@@ -263,7 +266,9 @@ export const Knob: React.FC<KnobProps> = ({
   morphOn = false,
   extraBottom = null,
   title,
+  midiTarget,
 }) => {
+  const midiProps = useMidiTargetProps(midiTarget, title || label);
   const isEncoder = scale === 'encoder';
   const isMaster = scale === 'master';
   const [encAngle, setEncAngle] = useState(0);
@@ -336,6 +341,7 @@ export const Knob: React.FC<KnobProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onWheel={handleWheel}
+          {...midiProps}
         >
           {!isEncoder && <div className="knob-pointer" />}
         </div>
@@ -356,11 +362,13 @@ interface FaderStripProps {
   value: number; // 0..1
   onChange: (val: number) => void;
   title?: string;
+  midiTarget?: MidiTargetParam;
 }
 
-export const FaderStrip: React.FC<FaderStripProps> = ({ value, onChange, title }) => {
+export const FaderStrip: React.FC<FaderStripProps> = ({ value, onChange, title, midiTarget }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const midiProps = useMidiTargetProps(midiTarget, title);
 
   const clamped = Math.max(0, Math.min(1, value));
   const litCount = Math.round(clamped * 11);
@@ -379,6 +387,7 @@ export const FaderStrip: React.FC<FaderStripProps> = ({ value, onChange, title }
       <div
         ref={trackRef}
         className="fader-track"
+        {...midiProps}
         onPointerDown={(e) => {
           e.preventDefault();
           draggingRef.current = true;
@@ -415,11 +424,13 @@ interface DrawbarUnitProps {
   spec: DrawbarSpec;
   value: number; // 0..8
   onChange: (val: number) => void;
+  midiTarget?: MidiTargetParam;
 }
 
-export const DrawbarUnit: React.FC<DrawbarUnitProps> = ({ spec, value, onChange }) => {
+export const DrawbarUnit: React.FC<DrawbarUnitProps> = ({ spec, value, onChange, midiTarget }) => {
   const slotRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const midiProps = useMidiTargetProps(midiTarget, `Drawbar ${spec.foot}`);
   const { top1, top2, foot, color, maxNum = 8 } = spec;
   const clamped = Math.max(0, Math.min(8, Math.round(value)));
   const capTop = 6 + (clamped / 8) * 78;
@@ -442,6 +453,7 @@ export const DrawbarUnit: React.FC<DrawbarUnitProps> = ({ spec, value, onChange 
         <div
           ref={slotRef}
           className="drawbar-slot"
+          {...midiProps}
           onPointerDown={(e) => {
             e.preventDefault();
             draggingRef.current = true;
@@ -482,6 +494,7 @@ interface TriMatrixProps {
   rightLabels: React.ReactNode[];
   activeIndex: number; // 0..5, or -1 if none
   onSelect?: (idx: number) => void;
+  midiTarget?: MidiTargetParam;
 }
 
 export const TriMatrix: React.FC<TriMatrixProps> = ({
@@ -489,7 +502,9 @@ export const TriMatrix: React.FC<TriMatrixProps> = ({
   rightLabels,
   activeIndex,
   onSelect,
+  midiTarget,
 }) => {
+  const midiProps = useMidiTargetProps(midiTarget);
   return (
     <div className="tri-matrix">
       <div className="tri-col-left">
@@ -499,7 +514,7 @@ export const TriMatrix: React.FC<TriMatrixProps> = ({
           </div>
         ))}
       </div>
-      <div className="tri-window cols-2">
+      <div className="tri-window cols-2" {...midiProps}>
         {[0, 1, 2].map((r) => (
           <React.Fragment key={r}>
             <span
@@ -541,13 +556,31 @@ export const PillBtn: React.FC<{
   redFrame?: boolean;
   onClick?: () => void;
   title?: string;
-}> = ({ variant = 'black', size = 'md', vert = false, redFrame = false, onClick, title }) => {
+  midiTarget?: MidiTargetParam;
+}> = ({
+  variant = 'black',
+  size = 'md',
+  vert = false,
+  redFrame = false,
+  onClick,
+  title,
+  midiTarget,
+}) => {
+  const midiProps = useMidiTargetProps(midiTarget, title);
   const cls = ['pill-btn'];
   if (variant !== 'black') cls.push(variant);
   if (size !== 'md') cls.push(size);
   if (vert) cls.push('vert');
   if (redFrame) cls.push('red-frame');
-  return <button type="button" className={cls.join(' ')} onClick={onClick} title={title} />;
+  return (
+    <button
+      type="button"
+      className={cls.join(' ')}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      {...midiProps}
+    />
+  );
 };
 
 export const HeaderStepSvg: React.FC<{

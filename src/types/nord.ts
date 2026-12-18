@@ -1,4 +1,4 @@
-export type OrganModel = 'B3' | 'Vox' | 'Farfisa' | 'Pipe1' | 'Pipe2';
+export type OrganModel = 'B3' | 'Vox' | 'Farfisa' | 'Pipe1' | 'Pipe2' | 'B3Bass';
 export type OrganPercussion = 'off' | '2nd' | '3rd';
 export type OrganVibrato = 'off' | 'V1' | 'V2' | 'V3' | 'C1' | 'C2' | 'C3';
 export type RotarySpeed = 'stop' | 'slow' | 'fast';
@@ -21,8 +21,15 @@ export interface OrganState {
 }
 
 export type PianoCategory = 'Electric' | 'Upright' | 'Grand' | 'Clav' | 'Digital' | 'Misc';
-export type PianoTimbre = 'none' | 'soft' | 'mid' | 'bright';
+export type PianoTimbre = 'none' | 'soft' | 'mid' | 'bright' | 'dyno1' | 'dyno2';
 export type PianoTouch = 'light' | 'medium' | 'heavy';
+export type PianoLayerId = 'A' | 'B';
+
+export interface PianoLayerParams {
+  category: PianoCategory;
+  modelName: string;
+  timbre: PianoTimbre;
+}
 
 export interface PianoState {
   enabled: boolean;
@@ -39,11 +46,13 @@ export interface PianoState {
   unison?: number; // 0..3
   dynComp?: number; // 0..3
   pedNoise?: boolean;
+  activeLayer?: PianoLayerId;
+  layers?: Partial<Record<PianoLayerId, PianoLayerParams>>;
 }
 
 export type SynthWave = 'supersaw' | 'saw' | 'square' | 'triangle' | 'fm_bell' | 'warm_pad';
 export type SynthVoiceMode = 'poly' | 'mono' | 'legato';
-export type SynthVibratoMode = 'off' | 'whl' | 'dly' | 'on';
+export type SynthVibratoMode = 'off' | 'whl' | 'dly' | 'on' | 'at' | 'ped';
 export type SynthLfoDest = 'filter' | 'pitch' | 'osc_ctrl';
 export type SynthLfoWave = 'sine' | 'triangle' | 'sawtooth' | 'square';
 export type SynthFilterType = 'lp12' | 'lp24' | 'hp' | 'bp';
@@ -188,18 +197,171 @@ export interface LiveAudioConfig {
 
 export type MidiTargetParam =
   | 'masterLevel'
+  | 'pitchBend'
   | 'modWheel'
   | 'sustain'
+  | 'rotaryOn'
+  | 'rotaryDrive'
+  | 'rotaryFxFocus'
+  | 'rotaryStop'
   | 'rotarySpeed'
+  | 'organEnabled'
+  | 'organSolo'
   | 'organLevelA'
+  | 'organLevelB'
+  | 'organLayerA'
+  | 'organLayerB'
+  | 'organPreset'
+  | 'organOctaveDown'
+  | 'organOctaveUp'
+  | 'organModel'
+  | 'organVibratoMode'
+  | 'organVibratoOn'
+  | 'organPercSoft'
+  | 'organPercFast'
+  | 'organPercHarmonic'
+  | 'organPercOn'
+  | 'organDrawbar1'
+  | 'organDrawbar2'
+  | 'organDrawbar3'
+  | 'organDrawbar4'
+  | 'organDrawbar5'
+  | 'organDrawbar6'
+  | 'organDrawbar7'
+  | 'organDrawbar8'
+  | 'organDrawbar9'
+  | 'pianoEnabled'
+  | 'pianoSolo'
   | 'pianoLevelA'
+  | 'pianoLevelB'
+  | 'pianoLayerA'
+  | 'pianoLayerB'
+  | 'pianoSelectLayerA'
+  | 'pianoSelectLayerB'
+  | 'pianoTimbre'
+  | 'pianoOctaveDown'
+  | 'pianoOctaveUp'
+  | 'pianoAcoustics'
+  | 'pianoPedNoise'
+  | 'pianoUnison'
+  | 'pianoKbTouch'
+  | 'pianoDynComp'
+  | 'pianoCategory'
+  | 'pianoModel'
+  | 'morphWheel'
+  | 'morphAt'
+  | 'morphPed'
+  | 'morphClear'
+  | 'splitToggle'
+  | 'tapTempo'
+  | 'panic'
+  | 'programStore'
+  | 'programDial'
+  | 'bankPrev'
+  | 'bankNext'
+  | 'liveMode'
+  | 'scene2'
+  | 'presetLibOrgan'
+  | 'presetLibPiano'
+  | 'presetLibSynth'
+  | 'programSlot1'
+  | 'programSlot2'
+  | 'programSlot3'
+  | 'programSlot4'
+  | 'programSlot5'
+  | 'programSlot6'
+  | 'programSlot7'
+  | 'programSlot8'
+  | 'progView'
+  | 'programSolo'
+  | 'sectionInit'
+  | 'sectionCopyPaste'
+  | 'shiftExit'
+  | 'synthEnabled'
+  | 'synthSolo'
   | 'synthLevelA'
+  | 'synthLevelB'
+  | 'synthLevelC'
+  | 'synthLayerA'
+  | 'synthLayerB'
+  | 'synthLayerC'
+  | 'synthSelectLayerA'
+  | 'synthSelectLayerB'
+  | 'synthSelectLayerC'
+  | 'synthKbHold'
+  | 'synthArpRun'
+  | 'synthOctaveDown'
+  | 'synthOctaveUp'
+  | 'synthPresetDial'
+  | 'synthChannelTimbreDial'
+  | 'synthWave'
+  | 'synthMode'
+  | 'synthSoundInit'
+  | 'synthArpRate'
+  | 'synthArpMstClk'
+  | 'synthArpPattern'
+  | 'synthArpRange'
+  | 'synthVoiceMode'
+  | 'synthGlide'
+  | 'synthVibratoMode'
+  | 'synthVibratoOn'
+  | 'synthLfoWave'
+  | 'synthLfoAmount'
+  | 'synthLfoRate'
+  | 'synthLfoDest'
+  | 'synthOscEnvToPitch'
+  | 'synthDetune'
+  | 'synthAttack'
+  | 'synthFilterType'
+  | 'synthFilterEnvOn'
+  | 'synthFilterEnvAmt'
   | 'synthCutoff'
   | 'synthResonance'
-  | 'synthAttack'
+  | 'synthFilterOn'
   | 'synthRelease'
+  | 'synthUnison'
+  | 'fxEnabled'
+  | 'fxFocusOrgan'
+  | 'fxFocusPiano'
+  | 'fxFocusSynth'
+  | 'fxMod1Rate'
+  | 'fxMod1MstClk'
+  | 'fxMod1Amount'
+  | 'fxMod1Type'
+  | 'fxMod1Variation'
+  | 'fxMod1On'
+  | 'fxMod2Rate'
+  | 'fxMod2Amount'
+  | 'fxMod2Type'
+  | 'fxMod2Variation'
+  | 'fxMod2On'
+  | 'fxAmpDrive'
+  | 'fxAmpMidFreq'
+  | 'fxAmpModel'
+  | 'fxAmpVariation'
+  | 'fxAmpBass'
+  | 'fxAmpMid'
+  | 'fxAmpTreble'
+  | 'fxAmpOn'
+  | 'fxDelayTempo'
+  | 'fxDelayMstClk'
+  | 'fxDelayEffect'
+  | 'fxDelayVariation'
+  | 'fxDelayFeedback'
+  | 'fxDelayTap'
+  | 'fxDelayAnalog'
   | 'delayWet'
-  | 'reverbWet';
+  | 'fxDelayFilter'
+  | 'fxDelayPingPong'
+  | 'fxDelayOn'
+  | 'fxCompAmount'
+  | 'fxCompFast'
+  | 'fxCompOn'
+  | 'fxReverbBright'
+  | 'fxReverbType'
+  | 'fxReverbChorale'
+  | 'reverbWet'
+  | 'fxReverbOn';
 
 export interface MidiControllerMapping {
   id: string;

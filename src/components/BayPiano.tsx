@@ -1,5 +1,6 @@
 import React from 'react';
-import { PianoCategory, PianoState, PianoTimbre, PianoTouch } from '../types/nord';
+import { useMidiTargetProps } from '../context/MidiLearnContext';
+import { PianoCategory, PianoLayerId, PianoState, PianoTimbre, PianoTouch } from '../types/nord';
 import {
   FaderStrip,
   GroupBox,
@@ -23,13 +24,14 @@ interface BayPianoProps {
   sustain: boolean;
   zoneShift: number;
   onChange: (patch: Partial<PianoState>) => void;
+  onSelectLayer?: (layer: PianoLayerId) => void;
   onStepModelDial: (dir: 1 | -1) => void;
   onZoneShift: (dir: 1 | -1) => void;
   onSolo: () => void;
 }
 
 const CATEGORIES: PianoCategory[] = ['Electric', 'Upright', 'Grand', 'Clav', 'Digital', 'Misc'];
-const TIMBRES: PianoTimbre[] = ['bright', 'mid', 'soft', 'none'];
+const TIMBRES: PianoTimbre[] = ['none', 'bright', 'mid', 'soft', 'dyno1', 'dyno2'];
 const TOUCHES: PianoTouch[] = ['light', 'medium', 'heavy'];
 
 export const BayPiano: React.FC<BayPianoProps> = ({
@@ -40,13 +42,19 @@ export const BayPiano: React.FC<BayPianoProps> = ({
   sustain,
   zoneShift,
   onChange,
+  onSelectLayer,
   onStepModelDial,
   onZoneShift,
   onSolo,
 }) => {
+  const activeLayer: PianoLayerId = piano.activeLayer ?? 'A';
   const unisonIdx = piano.unison ?? 0;
   const compIdx = piano.dynComp ?? 0;
   const pedNoise = piano.pedNoise ?? true;
+  const soloProps = useMidiTargetProps('pianoSolo', 'Solo Piano Section');
+  const selAProps = useMidiTargetProps('pianoSelectLayerA', 'Selecionar Canal A de Piano');
+  const selBProps = useMidiTargetProps('pianoSelectLayerB', 'Selecionar Canal B de Piano');
+  const pedNoiseProps = useMidiTargetProps('pianoPedNoise', 'Toggle Sustain Pedal Felt Noise');
 
   const catIdx = Math.max(
     0,
@@ -56,7 +64,8 @@ export const BayPiano: React.FC<BayPianoProps> = ({
   const selectCategory = (cat: PianoCategory) => {
     const inCat = importedPianos.filter((m) => m.category === cat);
     if (inCat.length > 0) {
-      onChange({ category: cat, modelName: inCat[0].name, enabled: true, layerA: true });
+      const layerEnable = activeLayer === 'A' ? { layerA: true } : { layerB: true };
+      onChange({ category: cat, modelName: inCat[0].name, enabled: true, ...layerEnable });
     } else {
       onChange({ category: cat });
     }
@@ -110,12 +119,14 @@ export const BayPiano: React.FC<BayPianoProps> = ({
             size="sm"
             onClick={() => onChange({ enabled: !piano.enabled })}
             title="Piano Section On/Off"
+            midiTarget="pianoEnabled"
           />
           <span
             className="lbl lbl-dark lbl-xs"
+            data-panel-control="true"
             style={{ cursor: 'pointer' }}
             onClick={onSolo}
-            title="Solo Piano Section"
+            {...soloProps}
           >
             SOLO ▾
           </span>
@@ -130,20 +141,33 @@ export const BayPiano: React.FC<BayPianoProps> = ({
               value={piano.levelA}
               onChange={(val) => onChange({ levelA: val })}
               title="Piano Layer A Level"
+              midiTarget="pianoLevelA"
             />
             <FaderStrip
               value={piano.levelB}
               onChange={(val) => onChange({ levelB: val })}
               title="Piano Layer B Level"
+              midiTarget="pianoLevelB"
             />
           </div>
 
           <div className="layer-btns-row" style={{ gap: '5px' }}>
             <div className="layer-btn-col">
-              <div className="ns-row" style={{ gap: '2px' }}>
-                <span className="lbl lbl-sm">A</span>
+              <div
+                className="ns-row"
+                data-panel-control="true"
+                style={{ gap: '2px', cursor: onSelectLayer ? 'pointer' : undefined }}
+                onClick={() => onSelectLayer?.('A')}
+                {...selAProps}
+              >
+                <span
+                  className="lbl lbl-sm"
+                  style={activeLayer === 'A' ? { color: '#ffd166' } : undefined}
+                >
+                  A
+                </span>
                 <span className="lbl lbl-xs">AUX KB</span>
-                <Led sm />
+                <Led sm on={activeLayer === 'A'} color="amber" />
               </div>
               <span className="lbl-pill-white">
                 <Led sm on={piano.layerA} color="green" />
@@ -153,6 +177,8 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 variant="grey"
                 size="sm"
                 onClick={() => onChange({ layerA: !piano.layerA })}
+                title="Piano Layer A On/Off"
+                midiTarget="pianoLayerA"
               />
               <div className="ns-row">
                 <Led sm on={sustain || piano.layerA} color="red" />
@@ -160,10 +186,21 @@ export const BayPiano: React.FC<BayPianoProps> = ({
               </div>
             </div>
             <div className="layer-btn-col">
-              <div className="ns-row" style={{ gap: '2px' }}>
-                <span className="lbl lbl-sm">B</span>
+              <div
+                className="ns-row"
+                data-panel-control="true"
+                style={{ gap: '2px', cursor: onSelectLayer ? 'pointer' : undefined }}
+                onClick={() => onSelectLayer?.('B')}
+                {...selBProps}
+              >
+                <span
+                  className="lbl lbl-sm"
+                  style={activeLayer === 'B' ? { color: '#ffd166' } : undefined}
+                >
+                  B
+                </span>
                 <span className="lbl lbl-xs">AUX KB</span>
-                <Led sm />
+                <Led sm on={activeLayer === 'B'} color="amber" />
               </div>
               <span className="lbl-pill-white">
                 <Led sm on={piano.layerB} color="green" />
@@ -173,6 +210,8 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 variant="grey"
                 size="sm"
                 onClick={() => onChange({ layerB: !piano.layerB })}
+                title="Piano Layer B On/Off"
+                midiTarget="pianoLayerB"
               />
               <div className="ns-row">
                 <Led sm />
@@ -183,7 +222,12 @@ export const BayPiano: React.FC<BayPianoProps> = ({
 
           {/* TIMBRE vertical pill */}
           <div className="ns-row" style={{ gap: '5px' }}>
-            <PillBtn vert onClick={cycleTimbre} title="Cycle Piano Timbre" />
+            <PillBtn
+              vert
+              onClick={cycleTimbre}
+              title={`Piano Timbre: ${piano.timbre.toUpperCase()}`}
+              midiTarget="pianoTimbre"
+            />
             <div className="ns-col" style={{ alignItems: 'flex-start', gap: '2px' }}>
               <span className="lbl lbl-xs" style={{ alignSelf: 'center' }}>
                 TIMBRE
@@ -192,15 +236,31 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 <div className="ns-col" style={{ alignItems: 'flex-end', gap: '2px' }}>
                   <div className="ns-row">
                     <span className="lbl lbl-xs">BRIGHT</span>
-                    <Led sm on={piano.timbre === 'bright'} color="red" />
+                    <Led
+                      sm
+                      on={piano.timbre === 'bright' || piano.timbre === 'dyno1'}
+                      color="red"
+                    />
                   </div>
                   <div className="ns-row">
                     <span className="lbl lbl-xs">MID</span>
-                    <Led sm on={piano.timbre === 'mid'} color="red" />
+                    <Led
+                      sm
+                      on={
+                        piano.timbre === 'mid' ||
+                        piano.timbre === 'dyno1' ||
+                        piano.timbre === 'dyno2'
+                      }
+                      color="red"
+                    />
                   </div>
                   <div className="ns-row">
                     <span className="lbl lbl-xs">SOFT</span>
-                    <Led sm on={piano.timbre === 'soft'} color="red" />
+                    <Led
+                      sm
+                      on={piano.timbre === 'soft' || piano.timbre === 'dyno2'}
+                      color="red"
+                    />
                   </div>
                 </div>
                 <div className="ns-col" style={{ alignItems: 'flex-start', gap: '4px' }}>
@@ -214,8 +274,18 @@ export const BayPiano: React.FC<BayPianoProps> = ({
           <div className="octave-zone-block">
             <span className="lbl lbl-xs">◀ OCTAVE SHIFT ▶</span>
             <div className="ns-row" style={{ gap: '3px' }}>
-              <PillBtn size="sm" onClick={() => onZoneShift(-1)} />
-              <PillBtn size="sm" onClick={() => onZoneShift(1)} />
+              <PillBtn
+                size="sm"
+                onClick={() => onZoneShift(-1)}
+                title="Piano Octave Down"
+                midiTarget="pianoOctaveDown"
+              />
+              <PillBtn
+                size="sm"
+                onClick={() => onZoneShift(1)}
+                title="Piano Octave Up"
+                midiTarget="pianoOctaveUp"
+              />
             </div>
             <span className="lbl lbl-xs">◀ KB ZONE ▶</span>
             <div className="ns-row" style={{ gap: '4px' }}>
@@ -247,12 +317,18 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                   <span className="lbl lbl-xs">STRING RES</span>
                 </div>
               </div>
-              <PillBtn size="sm" onClick={cycleAcoustics} title="Cycle Soft Release / String Resonance" />
+              <PillBtn
+                size="sm"
+                onClick={cycleAcoustics}
+                title="Cycle Soft Release / String Resonance"
+                midiTarget="pianoAcoustics"
+              />
               <div
                 className="ns-row"
+                data-panel-control="true"
                 style={{ cursor: 'pointer' }}
                 onClick={() => onChange({ pedNoise: !pedNoise })}
-                title="Toggle Sustain Pedal Felt Noise"
+                {...pedNoiseProps}
               >
                 <Led sm on={pedNoise} color="red" />
                 <span className="lbl lbl-xs">PED NOISE ▽</span>
@@ -278,6 +354,7 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 size="sm"
                 onClick={() => onChange({ unison: (unisonIdx + 1) % 4 })}
                 title={`Piano Unison: ${unisonIdx === 0 ? 'Off' : unisonIdx}`}
+                midiTarget="pianoUnison"
               />
             </div>
 
@@ -287,16 +364,29 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 <div className="ns-col" style={{ alignItems: 'flex-end', gap: '2px' }}>
                   <div className="ns-row">
                     <span className="lbl lbl-xs">MED</span>
-                    <Led sm on={piano.kbTouch === 'medium'} color="red" />
+                    <Led
+                      sm
+                      on={piano.kbTouch === 'medium' || piano.kbTouch === 'light'}
+                      color="red"
+                    />
                   </div>
                   <div className="ns-row">
                     <span className="lbl lbl-xs">HEAVY</span>
-                    <Led sm on={piano.kbTouch === 'heavy'} color="red" />
+                    <Led
+                      sm
+                      on={piano.kbTouch === 'heavy' || piano.kbTouch === 'light'}
+                      color="red"
+                    />
                   </div>
                 </div>
                 <span className="lbl lbl-xs">LIGHT</span>
               </div>
-              <PillBtn size="sm" onClick={cycleTouch} title="Cycle Keyboard Velocity Touch" />
+              <PillBtn
+                size="sm"
+                onClick={cycleTouch}
+                title={`Keyboard Touch: ${piano.kbTouch.toUpperCase()}`}
+                midiTarget="pianoKbTouch"
+              />
             </div>
 
             <div className="piano-ctrl-cell">
@@ -318,6 +408,7 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 size="sm"
                 onClick={() => onChange({ dynComp: (compIdx + 1) % 4 })}
                 title={`Dynamic Compressor: ${compIdx === 0 ? 'Off' : compIdx}`}
+                midiTarget="pianoDynComp"
               />
             </div>
           </div>
@@ -332,9 +423,14 @@ export const BayPiano: React.FC<BayPianoProps> = ({
               rightLabels={['CLAV', 'DIGITAL', 'MISC']}
               activeIndex={catIdx}
               onSelect={(idx) => selectCategory(CATEGORIES[idx])}
+              midiTarget="pianoCategory"
             />
             <div className="ns-col" style={{ gap: '3px' }}>
-              <PillBtn onClick={cycleCategory} title="Cycle Piano Category" />
+              <PillBtn
+                onClick={cycleCategory}
+                title="Cycle Piano Category"
+                midiTarget="pianoCategory"
+              />
               <span className="lbl lbl-xs">INFO</span>
             </div>
             <div style={{ marginTop: '6px' }}>
@@ -344,6 +440,7 @@ export const BayPiano: React.FC<BayPianoProps> = ({
                 scale="encoder"
                 size="enc"
                 onStep={onStepModelDial}
+                midiTarget="pianoModel"
                 title={
                   presetLibTarget === 'organ'
                     ? 'Preset Library: Trocar timbre de ORGAN'

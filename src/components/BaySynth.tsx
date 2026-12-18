@@ -41,7 +41,7 @@ interface BaySynthProps {
 const WAVES: SynthWave[] = ['supersaw', 'saw', 'square', 'triangle', 'fm_bell', 'warm_pad'];
 const ARP_MODES: ArpMode[] = ['up', 'down', 'updown', 'random'];
 const VOICE_MODES: SynthVoiceMode[] = ['poly', 'mono', 'legato'];
-const VIB_MODES: SynthVibratoMode[] = ['off', 'whl', 'dly', 'on'];
+const VIB_MODES: SynthVibratoMode[] = ['off', 'whl', 'dly', 'on', 'at', 'ped'];
 const LFO_WAVES: SynthLfoWave[] = ['triangle', 'sawtooth', 'square', 'sine'];
 const LFO_DESTS: SynthLfoDest[] = ['filter', 'pitch', 'osc_ctrl'];
 const FILTER_TYPES: SynthFilterType[] = ['lp12', 'lp24', 'hp', 'bp'];
@@ -281,16 +281,19 @@ export const BaySynth: React.FC<BaySynthProps> = ({
               value={synth.levelA}
               onChange={(val) => onChange({ levelA: val })}
               title="Synth Layer A Level"
+              midiTarget="synthLevelA"
             />
             <FaderStrip
               value={synth.levelB}
               onChange={(val) => onChange({ levelB: val })}
               title="Synth Layer B Level"
+              midiTarget="synthLevelB"
             />
             <FaderStrip
               value={synth.levelC}
               onChange={(val) => onChange({ levelC: val })}
               title="Synth Layer C Level"
+              midiTarget="synthLevelC"
             />
           </div>
 
@@ -323,6 +326,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 size="sm"
                 onClick={() => onChange({ layerA: !synth.layerA })}
                 title="Ligar/Desligar Canal A"
+                midiTarget="synthLayerA"
               />
               <div className="ns-row">
                 <Led sm on={sustain || synth.layerA} color="red" />
@@ -359,6 +363,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 size="sm"
                 onClick={() => onChange({ layerB: !synth.layerB })}
                 title="Ligar/Desligar Canal B"
+                midiTarget="synthLayerB"
               />
               <div className="ns-row">
                 <Led sm on color="red" />
@@ -395,6 +400,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 size="sm"
                 onClick={() => onChange({ layerC: !synth.layerC })}
                 title="Ligar/Desligar Canal C"
+                midiTarget="synthLayerC"
               />
               <span className="lbl" style={{ fontSize: '5.8px' }}>
                 PAN ▾
@@ -412,6 +418,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 size="sm"
                 onClick={() => onChange({ kbHold: !kbHold })}
                 title="Latch / Hold Synth Notes"
+                midiTarget="synthKbHold"
               />
               <div className="ns-row">
                 <Led sm />
@@ -430,6 +437,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 size="sm"
                 onClick={() => onChange({ arpEnabled: !synth.arpEnabled })}
                 title="Arpeggiator Run On/Off"
+                midiTarget="synthArpRun"
               />
               <div className="ns-row">
                 <Led sm />
@@ -443,8 +451,8 @@ export const BaySynth: React.FC<BaySynthProps> = ({
           <div className="octave-zone-block">
             <span className="lbl lbl-xs">◀ OCTAVE SHIFT ▶</span>
             <div className="ns-row" style={{ gap: '3px' }}>
-              <PillBtn size="sm" onClick={() => onZoneShift(-1)} />
-              <PillBtn size="sm" onClick={() => onZoneShift(1)} />
+              <PillBtn size="sm" onClick={() => onZoneShift(-1)} midiTarget="synthOctaveDown" />
+              <PillBtn size="sm" onClick={() => onZoneShift(1)} midiTarget="synthOctaveUp" />
             </div>
             <span className="lbl lbl-xs">◀ KB ZONE ▶</span>
             <div className="ns-row" style={{ gap: '4px' }}>
@@ -538,16 +546,16 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                 </div>
               </div>
 
-              <svg className="synth-pointer-svg" viewBox="0 0 146 36">
+              <svg className="synth-pointer-svg" viewBox="0 0 172 36">
                 <polyline
-                  points="26,0 26,10 14,22 14,36"
+                  points="29,0 29,10 18,22 18,36"
                   fill="none"
                   stroke="#b6bcc4"
                   strokeWidth="1.2"
                 />
-                <line x1="73" y1="0" x2="73" y2="36" stroke="#b6bcc4" strokeWidth="1.2" />
+                <line x1="86" y1="0" x2="86" y2="36" stroke="#b6bcc4" strokeWidth="1.2" />
                 <polyline
-                  points="120,0 120,10 132,22 132,36"
+                  points="143,0 143,10 154,22 154,36"
                   fill="none"
                   stroke="#b6bcc4"
                   strokeWidth="1.2"
@@ -777,15 +785,31 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       <div className="ns-col" style={{ alignItems: 'flex-end', gap: '2px' }}>
                         <div className="ns-row">
                           <span className="lbl lbl-xs">WHL</span>
-                          <Led sm on={vibratoMode === 'whl'} color="red" />
+                          <Led
+                            sm
+                            on={vibratoMode === 'whl' || vibratoMode === 'at'}
+                            color="red"
+                          />
                         </div>
                         <div className="ns-row">
                           <span className="lbl lbl-xs">DLY</span>
-                          <Led sm on={vibratoMode === 'dly'} color="red" />
+                          <Led
+                            sm
+                            on={
+                              vibratoMode === 'dly' ||
+                              vibratoMode === 'at' ||
+                              vibratoMode === 'ped'
+                            }
+                            color="red"
+                          />
                         </div>
                         <div className="ns-row">
                           <span className="lbl lbl-xs">ON</span>
-                          <Led sm on={vibratoMode === 'on'} color="red" />
+                          <Led
+                            sm
+                            on={vibratoMode === 'on' || vibratoMode === 'ped'}
+                            color="red"
+                          />
                         </div>
                       </div>
                       <div className="ns-col" style={{ alignItems: 'flex-start', gap: '4px' }}>

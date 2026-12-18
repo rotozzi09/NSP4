@@ -4,6 +4,8 @@ import {
   LiveAudioConfig,
   LiveMidiConfig,
   MidiControllerMapping,
+  NordProgram,
+  PianoLayerId,
   RestoreArchiveData,
   RestoreEntry,
   SynthLayerId,
@@ -36,12 +38,18 @@ interface MenuModalProps {
   onStartMidiLearn: (mappingId: string | null) => void;
   lastMidiMonitor: string;
   restoreArchive: RestoreArchiveData | null;
+  programs: NordProgram[];
+  onSetPrograms: (programs: NordProgram[]) => void;
   activeSynthLayer: SynthLayerId;
   synthChannelTimbres: Record<SynthLayerId, string[]>;
   onRemoveSynthChannelTimbre: (layer: SynthLayerId, name: string) => void;
   onClearSynthChannelTimbres: (layer: SynthLayerId) => void;
   onSetRestoreArchive: (archive: RestoreArchiveData | null) => void;
-  onApplyRestoreEntry: (entry: RestoreEntry, synthLayer?: SynthLayerId) => void;
+  onApplyRestoreEntry: (
+    entry: RestoreEntry,
+    synthLayer?: SynthLayerId,
+    pianoLayer?: PianoLayerId
+  ) => void;
   onPanic: () => void;
 }
 
@@ -72,6 +80,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onStartMidiLearn,
   lastMidiMonitor,
   restoreArchive,
+  programs,
+  onSetPrograms,
   activeSynthLayer,
   synthChannelTimbres,
   onRemoveSynthChannelTimbre,
@@ -209,6 +219,35 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     setStatusMsg(`Novo Restore "${baseName}_custom.ns4b" gerado com sucesso.`);
   };
 
+  const handleExportPresets = () => {
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(programs, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', `nord_stage_4_presets_${Date.now()}.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+    setStatusMsg('Presets exportados com sucesso (.json).');
+  };
+
+  const handleImportPresets = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        onSetPrograms(parsed);
+        setStatusMsg(`Importados ${parsed.length} presets com sucesso.`);
+      } else {
+        setStatusMsg('Arquivo JSON de presets inválido.');
+      }
+    } catch (err) {
+      setStatusMsg('Erro ao ler arquivo JSON de presets.');
+    }
+  };
+
   const updateMappingCc = (id: string, cc: number) => {
     const clamped = Math.max(0, Math.min(127, Math.round(cc)));
     const next: MidiControllerMapping[] = midiConfig.ccMappings.map((m) =>
@@ -304,7 +343,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           {/* TAB 1: RESTORE & TIMBRES */}
           {tab === 'restore' && (
             <div className="flex flex-col gap-3">
-              <div className="grid grid-cols-1 gap-2.5 rounded border border-[#2d323d] bg-[#1d2027] p-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2.5 rounded border border-[#2d323d] bg-[#1d2027] p-3 md:grid-cols-4">
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
                     1. Arquivo Restore Nord
@@ -322,7 +361,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       onClick={() => restoreInputRef.current?.click()}
                       className="flex-1 rounded border border-[#b82028] bg-[#8f141b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ad1922]"
                     >
-                      Importar Restore (.ns4 / .ns4b)
+                      Importar (.ns4 / .ns4b)
                     </button>
                     {!restoreArchive && (
                       <button
@@ -369,7 +408,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       onClick={() => timbreInputRef.current?.click()}
                       className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
                     >
-                      + Importar (.npno/.nsmp4/.sf2/.sf3/.sfz)
+                      + Importar
                     </button>
                   </div>
                 </div>
@@ -383,8 +422,37 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     onClick={handleExportRestore}
                     className="rounded border border-[#2d7045] bg-[#1c5230] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
                   >
-                    Criar Novo Restore (.ns4b)
+                    Criar Restore (.ns4b)
                   </button>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
+                    4. Presets (Programas)
+                  </span>
+                  <input
+                    id="preset-json-upload"
+                    type="file"
+                    accept=".json"
+                    onChange={handleImportPresets}
+                    className="hidden"
+                  />
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById('preset-json-upload')?.click()}
+                      className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
+                    >
+                      Importar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportPresets}
+                      className="flex-1 rounded border border-[#2d7045] bg-[#1c5230] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
+                    >
+                      Exportar
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -580,20 +648,42 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                   })}
                                 </div>
                               )}
-                              {entry.targetSection !== 'other' && entry.targetSection !== 'synth' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onApplyRestoreEntry(entry);
-                                    setStatusMsg(
-                                      `Timbre "${entry.name}" enviado para a seção ${entry.targetSection.toUpperCase()}.`
-                                    );
-                                  }}
-                                  className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#323946]"
-                                >
-                                  Carregar
-                                </button>
+                              {entry.targetSection === 'piano' && (
+                                <div className="flex items-center gap-0.5">
+                                  {(['A', 'B'] as PianoLayerId[]).map((ch) => (
+                                    <button
+                                      key={ch}
+                                      type="button"
+                                      onClick={() => {
+                                        onApplyRestoreEntry(entry, undefined, ch);
+                                        setStatusMsg(
+                                          `Timbre "${entry.name}" carregado no Canal ${ch} do Piano.`
+                                        );
+                                      }}
+                                      className="rounded border border-[#3d4554] bg-[#252a34] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"
+                                      title={`Carregar no Canal ${ch} do Piano`}
+                                    >
+                                      {ch}
+                                    </button>
+                                  ))}
+                                </div>
                               )}
+                              {entry.targetSection !== 'other' &&
+                                entry.targetSection !== 'synth' &&
+                                entry.targetSection !== 'piano' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyRestoreEntry(entry);
+                                      setStatusMsg(
+                                        `Timbre "${entry.name}" enviado para a seção ${entry.targetSection.toUpperCase()}.`
+                                      );
+                                    }}
+                                    className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#323946]"
+                                  >
+                                    Carregar
+                                  </button>
+                                )}
                               <button
                                 type="button"
                                 onClick={() => handleRemoveEntry(entry.id)}

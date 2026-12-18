@@ -1,4 +1,5 @@
 import React from 'react';
+import { useMidiTargetProps } from '../context/MidiLearnContext';
 import { MasterState, OrganState } from '../types/nord';
 import { Knob, Led, PillBtn } from './PanelWidgets';
 
@@ -21,6 +22,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
 }) => {
   const isStop = organ.rotarySpeed === 'stop';
   const isFast = organ.rotarySpeed === 'fast';
+  const rotaryOnProps = useMidiTargetProps('rotaryOn', 'Rotary Speaker On/Off');
 
   return (
     <section className="bay bay-red bay-master" id="bay-master">
@@ -32,6 +34,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
           size="md"
           onChange={(val) => onChangeMaster({ masterLevel: val })}
           title="Master Output Level"
+          midiTarget="masterLevel"
         />
       </div>
 
@@ -45,7 +48,13 @@ export const BayMaster: React.FC<BayMasterProps> = ({
         <div className="ns-col ns-w-full" style={{ gap: 0 }}>
           <div className="ns-row ns-between ns-w-full" style={{ padding: '2px 5px 0' }}>
             <span />
-            <div className="ns-row" style={{ gap: '3px', cursor: 'pointer' }} onClick={() => onChangeOrgan({ rotaryOn: !organ.rotaryOn })}>
+            <div
+              className="ns-row"
+              data-panel-control="true"
+              style={{ gap: '3px', cursor: 'pointer' }}
+              onClick={() => onChangeOrgan({ rotaryOn: !organ.rotaryOn })}
+              {...rotaryOnProps}
+            >
               <span className="lbl lbl-xs">ON</span>
               <Led on={organ.rotaryOn} color="red" />
             </div>
@@ -57,6 +66,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
             size="sm"
             onChange={(val) => onChangeOrgan({ rotaryDrive: val })}
             title="Rotary Speaker Overdrive"
+            midiTarget="rotaryDrive"
           />
         </div>
 
@@ -70,6 +80,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
             size="sm"
             onClick={() => onSelectFxFocus('organ')}
             title="Toggle Rotary / Organ Focus"
+            midiTarget="rotaryFxFocus"
           />
           <div className="ns-row">
             <Led on={organ.rotaryOn} color="red" />
@@ -98,6 +109,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
               })
             }
             title="Rotary Stop / Brake Mode"
+            midiTarget="rotaryStop"
           />
           <span className="lbl lbl-xs">ANGLE</span>
         </div>
@@ -118,6 +130,7 @@ export const BayMaster: React.FC<BayMasterProps> = ({
               })
             }
             title="Rotary Speed Slow / Fast"
+            midiTarget="rotarySpeed"
           />
           <div className="ns-row">
             <Led on={false} color="red" />

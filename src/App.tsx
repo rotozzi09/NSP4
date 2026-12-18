@@ -13,14 +13,19 @@ import { BayProgram, PresetLibTarget } from './components/BayProgram';
 import { BaySynth, ImportedSynthOption } from './components/BaySynth';
 import { Keybed } from './components/Keybed';
 import { MenuModal } from './components/MenuModal';
+import { PalcoBayId, PalcoHologramCard } from './components/PalcoHologramCard';
+import { PalcoPluginRacks } from './components/PalcoPluginRacks';
+import { MidiLearnContext } from './context/MidiLearnContext';
 import { FACTORY_PROGRAMS } from './data/presets';
 import {
   EffectsState,
   LiveAudioConfig,
   LiveMidiConfig,
   MasterState,
+  MidiTargetParam,
   NordProgram,
   OrganState,
+  PianoLayerId,
   PianoState,
   RestoreArchiveData,
   RestoreEntry,
@@ -28,6 +33,12 @@ import {
   SynthState,
 } from './types/nord';
 import { inferPianoCategory } from './utils/restoreArchive';
+import {
+  applyTimbreToPianoLayer,
+  patchPianoState,
+  resolvePianoLayer,
+  switchPianoActiveLayer,
+} from './utils/pianoLayers';
 import {
   applyTimbreToSynthLayer,
   patchSynthState,
@@ -172,6 +183,21 @@ export default function App() {
     ccMappings: DEFAULT_NS4_MIDI_MAPPINGS,
   });
   const [midiLearnTargetId, setMidiLearnTargetId] = useState<string | null>(null);
+  const [learnMode, setLearnMode] = useState(false);
+  const [armedTarget, setArmedTarget] = useState<MidiTargetParam | null>(null);
+  const learnModeRef = useRef(learnMode);
+  learnModeRef.current = learnMode;
+  const armedTargetRef = useRef(armedTarget);
+  armedTargetRef.current = armedTarget;
+
+  const mappedCcByTarget = useMemo(() => {
+    const map: Partial<Record<MidiTargetParam, number>> = {};
+    midiConfig.ccMappings.forEach((m) => {
+      map[m.target] = m.cc;
+    });
+    return map;
+  }, [midiConfig.ccMappings]);
+
   const [lastMidiMonitor, setLastMidiMonitor] = useState('Aguardando MIDI...');
   const [restoreArchive, setRestoreArchive] = useState<RestoreArchiveData | null>(null);
   const [synthChannelTimbres, setSynthChannelTimbres] = useState<Record<SynthLayerId, string[]>>({
@@ -206,19 +232,18 @@ export default function App() {
       setRestoreArchive(nextArchive);
       const nextPianos = (nextArchive?.entries ?? []).filter((e) => e.targetSection === 'piano');
       if (nextPianos.length === 0) {
-        setPiano((curr) => ({ ...curr, modelName: '', enabled: false }));
+        setPiano((curr) => patchPianoState(curr, { modelName: '', enabled: false }));
       } else {
         setPiano((curr) => {
           const stillExists = curr.modelName && nextPianos.some((e) => e.name === curr.modelName);
           if (stillExists) return curr;
           const first = nextPianos[0];
-          return {
-            ...curr,
-            enabled: true,
-            layerA: true,
-            category: inferPianoCategory(`${first.archivePath} ${first.name}`),
-            modelName: first.name,
-          };
+          return applyTimbreToPianoLayer(
+            curr,
+            'A',
+            inferPianoCategory(`${first.archivePath} ${first.name}`),
+            first.name
+          );
         });
       }
     },
@@ -229,7 +254,16 @@ export default function App() {
   const [keybedMode, setKeybedMode] = useState<'73' | '88'>('88');
   const [keybedVisible, setKeybedVisible] = useState(true);
   const [focusSection, setFocusSection] = useState<FocusSection>('full');
+  const [palcoRedTheme, setPalcoRedTheme] = useState(false);
   const [zoom, setZoom] = useState(0.65);
+  const [hoveredPalco, setHoveredPalco] = useState<{
+    bayId: PalcoBayId;
+    left: number;
+    top: number;
+    minViewportTop: number;
+    arrowOffsetX: number;
+  } | null>(null);
+  const palcoHoverTimerRef = useRef<number | null>(null);
 
   const viewportRef = useRef<HTMLElement>(null);
   const chassisRef = useRef<HTMLDivElement>(null);
@@ -430,19 +464,20 @@ export default function App() {
       }));
     } else if (target === 'piano') {
       const firstImported = importedPianos[0];
-      setPiano((p) => ({
-        ...p,
-        enabled: Boolean(firstImported),
-        category: firstImported?.category ?? 'Grand',
-        modelName: firstImported?.name ?? '',
-        timbre: 'none',
-        softRelease: false,
-        stringRes: true,
-        kbTouch: 'medium',
-        unison: 0,
-        dynComp: 0,
-        pedNoise: true,
-      }));
+      setPiano((p) =>
+        patchPianoState(p, {
+          enabled: Boolean(firstImported),
+          category: firstImported?.category ?? 'Grand',
+          modelName: firstImported?.name ?? '',
+          timbre: 'none',
+          softRelease: false,
+          stringRes: true,
+          kbTouch: 'medium',
+          unison: 0,
+          dynComp: 0,
+          pedNoise: true,
+        })
+      );
     } else {
       setSynth((s) =>
         patchSynthState(s, {
@@ -504,13 +539,39 @@ export default function App() {
     setPresetLibTarget((curr) => (curr === target ? null : target));
   }, []);
 
-  const handleStepProgramDial = useCallback(
-    (dir: 1 | -1) => {
-      const next = (activeProgIdx + dir + programs.length) % programs.length;
-      handleSelectProgram(next);
-    },
-    [activeProgIdx, programs.length, handleSelectProgram]
-  );
+  const handleSelectPianoLayer = useCallback((layer: PianoLayerId) => {
+    setPresetLibTarget('piano');
+    setPiano((p) => switchPianoActiveLayer(p, layer));
+  }, []);
+
+  const handleCyclePianoPresetLib = useCallback(() => {
+    if (presetLibTarget !== 'piano') {
+      setPresetLibTarget('piano');
+      return;
+    }
+    setPiano((p) => {
+      const curr = p.activeLayer ?? 'A';
+      const next: PianoLayerId = curr === 'A' ? 'B' : 'A';
+      return switchPianoActiveLayer(p, next);
+    });
+  }, [presetLibTarget]);
+
+  const handleSelectSynthLayer = useCallback((layer: SynthLayerId) => {
+    setPresetLibTarget('synth');
+    setSynth((s) => switchSynthActiveLayer(s, layer));
+  }, []);
+
+  const handleCycleSynthPresetLib = useCallback(() => {
+    if (presetLibTarget !== 'synth') {
+      setPresetLibTarget('synth');
+      return;
+    }
+    setSynth((s) => {
+      const curr = s.activeLayer ?? 'A';
+      const next: SynthLayerId = curr === 'A' ? 'B' : curr === 'B' ? 'C' : 'A';
+      return switchSynthActiveLayer(s, next);
+    });
+  }, [presetLibTarget]);
 
   const handleStepModelDial = useCallback(
     (dir: 1 | -1) => {
@@ -536,7 +597,9 @@ export default function App() {
           const pool =
             chList.length > 0 ? chList : importedSynthPresets.map((p) => p.name);
           if (pool.length === 0) return curr;
-          const idx = pool.indexOf(curr.presetName);
+          const targetParams = resolveSynthLayer(curr, targetCh);
+          const currentPreset = targetParams.presetName;
+          const idx = pool.indexOf(currentPreset);
           const nextIdx =
             idx < 0
               ? dir > 0
@@ -549,7 +612,9 @@ export default function App() {
       }
       if (importedPianos.length === 0) return;
       setPiano((curr) => {
-        const idx = importedPianos.findIndex((p) => p.name === curr.modelName);
+        const targetLayer = curr.activeLayer ?? 'A';
+        const targetParams = resolvePianoLayer(curr, targetLayer);
+        const idx = importedPianos.findIndex((p) => p.name === targetParams.modelName);
         const nextIdx =
           idx < 0
             ? dir > 0
@@ -557,17 +622,22 @@ export default function App() {
               : importedPianos.length - 1
             : (idx + dir + importedPianos.length) % importedPianos.length;
         const next = importedPianos[nextIdx];
-        const forceEnable = presetLibTarget === 'piano';
-        return {
-          ...curr,
-          category: next.category,
-          modelName: next.name,
-          enabled: forceEnable ? true : curr.enabled,
-          layerA: forceEnable ? true : curr.layerA,
-        };
+        return applyTimbreToPianoLayer(curr, targetLayer, next.category, next.name);
       });
     },
     [presetLibTarget, importedPianos, importedSynthPresets, synthChannelTimbres]
+  );
+
+  const handleStepProgramDial = useCallback(
+    (dir: 1 | -1) => {
+      if (presetLibTarget) {
+        handleStepModelDial(dir);
+        return;
+      }
+      const next = (activeProgIdx + dir + programs.length) % programs.length;
+      handleSelectProgram(next);
+    },
+    [presetLibTarget, handleStepModelDial, activeProgIdx, programs.length, handleSelectProgram]
   );
 
   // Demo playback
@@ -729,6 +799,26 @@ export default function App() {
             handleNoteUp(d1);
           } else if (status === 0xb0) {
             setLastMidiMonitor(`CC #${d1} = ${d2} · Ch ${ch}`);
+            if (learnModeRef.current && armedTargetRef.current) {
+              const target = armedTargetRef.current;
+              const ccNum = d1;
+              setMidiConfig((prev) => ({
+                ...prev,
+                ccMappings: [
+                  ...prev.ccMappings.filter((m) => m.target !== target),
+                  {
+                    id: `map-${target}`,
+                    cc: ccNum,
+                    channel: 'omni',
+                    target,
+                    label: target,
+                  },
+                ],
+              }));
+              setArmedTarget(null);
+              setLastMidiMonitor(`MIDI Learn: CC #${ccNum} -> ${target}`);
+              return;
+            }
             if (midiLearnRef.current) {
               const learnId = midiLearnRef.current;
               setMidiConfig((prev) => ({
@@ -785,16 +875,17 @@ export default function App() {
       const scaler = scalerRef.current;
       if (chassis && bounds && scaler) {
         if (focusSection === 'palco') {
-          const perspPx = Math.max(160, Math.round(1600 * clamped));
-          scaler.style.left = '50%';
-          scaler.style.transformOrigin = '0 0';
-          scaler.style.transform = `perspective(${perspPx}px) rotateX(36deg) scale(${clamped}) translateX(-50%)`;
+          const perspPx = Math.max(1200, Math.round(4200 * clamped));
+          const leftOffset = (chassis.offsetWidth * (clamped - 1)) / 2;
+          scaler.style.left = `${leftOffset}px`;
+          scaler.style.transformOrigin = '50% 0%';
+          scaler.style.transform = `perspective(${perspPx}px) rotateX(20deg) scale(${clamped})`;
         } else {
           scaler.style.left = '0px';
           scaler.style.transformOrigin = 'top left';
           scaler.style.transform = `scale(${clamped})`;
         }
-        const extraH = focusSection === 'palco' ? 440 : 0;
+        const extraH = focusSection === 'palco' ? 355 : 0;
         bounds.style.width = `${Math.ceil(chassis.offsetWidth * clamped)}px`;
         bounds.style.height = `${Math.ceil((chassis.offsetHeight + extraH) * clamped)}px`;
       }
@@ -806,9 +897,12 @@ export default function App() {
     const vp = viewportRef.current;
     const chassis = chassisRef.current;
     if (!vp || !chassis || !chassis.offsetWidth || !chassis.offsetHeight) return;
-    const padX = focusSection === 'palco' ? 64 : 40;
-    const padY = focusSection === 'palco' ? 96 : 40;
-    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 440 : chassis.offsetHeight;
+    const padX = focusSection === 'palco' ? 96 : 40;
+    const padY =
+      focusSection === 'palco'
+        ? Math.min(Math.round(vp.clientHeight * 0.5), Math.max(248, Math.round(vp.clientHeight * 0.36)))
+        : 40;
+    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 355 : chassis.offsetHeight;
     const scaleX = (vp.clientWidth - padX) / chassis.offsetWidth;
     const scaleY = (vp.clientHeight - padY) / totalHeight;
     applyZoom(Math.min(scaleX, scaleY, 1.0));
@@ -849,9 +943,60 @@ export default function App() {
     [applyZoom]
   );
 
+  const cancelPalcoHide = useCallback(() => {
+    if (palcoHoverTimerRef.current !== null) {
+      window.clearTimeout(palcoHoverTimerRef.current);
+      palcoHoverTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePalcoHide = useCallback(() => {
+    cancelPalcoHide();
+    palcoHoverTimerRef.current = window.setTimeout(() => {
+      setHoveredPalco(null);
+    }, 150);
+  }, [cancelPalcoHide]);
+
+  const handlePalcoBayHover = useCallback(
+    (bayEl: HTMLElement | null) => {
+      if (focusSection !== 'palco' || !bayEl || !boundsRef.current) return;
+      const bayId = bayEl.id as PalcoBayId;
+      if (
+        bayId !== 'bay-master' &&
+        bayId !== 'bay-organ' &&
+        bayId !== 'bay-piano' &&
+        bayId !== 'bay-program' &&
+        bayId !== 'bay-synth' &&
+        bayId !== 'bay-fx'
+      ) {
+        return;
+      }
+      cancelPalcoHide();
+      const boundsRect = boundsRef.current.getBoundingClientRect();
+      const bayRect = bayEl.getBoundingClientRect();
+      const vpRect = viewportRef.current?.getBoundingClientRect();
+      const cardW = 224;
+      const bayCenterX = bayRect.left - boundsRect.left + bayRect.width / 2;
+
+      const minLeft = vpRect ? vpRect.left - boundsRect.left + 12 : 0;
+      const maxLeft = vpRect
+        ? vpRect.right - boundsRect.left - cardW - 12
+        : Math.max(0, boundsRect.width - cardW);
+      const cardLeft = Math.max(minLeft, Math.min(maxLeft, bayCenterX - cardW / 2));
+      const rawTop = bayRect.top - boundsRect.top - 16;
+      const minViewportTop = vpRect ? vpRect.top - boundsRect.top : -400;
+      const arrowOffsetX = Math.max(18, Math.min(cardW - 18, bayCenterX - cardLeft));
+
+      setHoveredPalco({ bayId, left: cardLeft, top: rawTop, minViewportTop, arrowOffsetX });
+    },
+    [cancelPalcoHide, focusSection]
+  );
+
   const handleFocusSection = useCallback(
     (section: FocusSection) => {
       lastFocusTimeRef.current = performance.now();
+      cancelPalcoHide();
+      setHoveredPalco(null);
       setFocusSection(section);
       if (section === 'full' || section === 'palco') {
         requestAnimationFrame(() => {
@@ -862,7 +1007,7 @@ export default function App() {
       }
       focusModuleBySection(section);
     },
-    [fitToViewport, focusModuleBySection]
+    [cancelPalcoHide, fitToViewport, focusModuleBySection]
   );
 
   const handlePanelClick = useCallback(
@@ -959,6 +1104,17 @@ export default function App() {
                 {label}
               </button>
             ))}
+            {focusSection === 'palco' && (
+              <button
+                type="button"
+                className={`tb-btn palco-red-toggle ${palcoRedTheme ? 'active' : ''}`}
+                onClick={() => setPalcoRedTheme((v) => !v)}
+                title="Alternar tema vermelho no modo Palco"
+              >
+                <span className="swatch" aria-hidden="true" />
+                Tema Vermelho
+              </button>
+            )}
           </div>
 
           <div className="proto-group">
@@ -999,10 +1155,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={`tb-btn ${demoPlaying ? 'active' : ''}`}
-              onClick={toggleDemo}
+              className={`tb-btn ${learnMode ? 'active' : ''}`}
+              onClick={() => {
+                setLearnMode((prev) => !prev);
+                setArmedTarget(null);
+              }}
+              title="MIDI Learn: Ative para mapear controles físicos MIDI"
             >
-              {demoPlaying ? 'Parar Demo' : 'Demo'}
+              {learnMode ? (armedTarget ? `Mapeando [${armedTarget}]` : 'Aguardando Alvo...') : 'MIDI Learn'}
             </button>
             <button
               type="button"
@@ -1018,11 +1178,19 @@ export default function App() {
 
       <main
         className={`viewport ${focusSection !== 'full' && focusSection !== 'palco' ? 'module-focused' : ''} ${
-          focusSection === 'palco' ? 'palco-mode' : ''
+          focusSection === 'palco' ? `palco-mode ${palcoRedTheme ? 'palco-red' : ''}` : ''
         }`}
         ref={viewportRef}
       >
-        <div className={`stage-bounds ${focusSection === 'palco' ? 'on-palco-stand' : ''}`} ref={boundsRef}>
+        {focusSection === 'palco' && <PalcoPluginRacks />}
+
+        <div
+          className={`stage-bounds ${focusSection === 'palco' ? 'on-palco-stand' : ''}`}
+          ref={boundsRef}
+          onMouseLeave={() => {
+            if (focusSection === 'palco') schedulePalcoHide();
+          }}
+        >
           <div className="stage-scaler" ref={scalerRef}>
             {focusSection === 'palco' && (
               <div className="stage-stand-structure">
@@ -1034,7 +1202,7 @@ export default function App() {
             )}
             <div
               className={`ns4-chassis ${focusSection !== 'full' && focusSection !== 'palco' ? 'module-focused' : ''} ${
-                focusSection === 'palco' ? 'palco-chassis' : ''
+                focusSection === 'palco' ? `palco-chassis ${palcoRedTheme ? 'palco-red' : ''}` : ''
               }`}
               ref={chassisRef}
             >
@@ -1138,11 +1306,35 @@ export default function App() {
                   </section>
 
                   {/* 6 Horizontal Panel Bays */}
+                  <MidiLearnContext.Provider value={{ learnMode, armedTarget, mappedCcByTarget }}>
                   <div
                     className="panel-bays"
                     data-focus-section={focusSection}
-                    onClick={handlePanelClick}
+                    data-palco-hovered={focusSection === 'palco' ? hoveredPalco?.bayId ?? '' : ''}
+                    onClick={(e) => {
+                      if (learnMode) {
+                        const targetEl = (e.target as HTMLElement).closest('[data-midi-target]');
+                        if (targetEl) {
+                          const tParam = targetEl.getAttribute('data-midi-target') as MidiTargetParam;
+                          if (tParam) {
+                            setArmedTarget(tParam);
+                            e.stopPropagation();
+                            e.preventDefault();
+                            return;
+                          }
+                        }
+                      }
+                      handlePanelClick(e);
+                    }}
                     onDoubleClick={handlePanelDoubleClick}
+                    onMouseOver={(e) => {
+                      if (focusSection !== 'palco') return;
+                      const bayEl = (e.target as HTMLElement | null)?.closest('section.bay') as HTMLElement | null;
+                      if (bayEl) handlePalcoBayHover(bayEl);
+                    }}
+                    onMouseLeave={() => {
+                      if (focusSection === 'palco') schedulePalcoHide();
+                    }}
                   >
                     <BayMaster
                       master={master}
@@ -1174,7 +1366,8 @@ export default function App() {
                       fxFocus={fxFocus === 'piano'}
                       sustain={master.sustain}
                       zoneShift={zoneShifts.pno}
-                      onChange={(patch) => setPiano((p) => ({ ...p, ...patch }))}
+                      onChange={(patch) => setPiano((p) => patchPianoState(p, patch))}
+                      onSelectLayer={(layer) => setPiano((p) => switchPianoActiveLayer(p, layer))}
                       onStepModelDial={handleStepModelDial}
                       onZoneShift={(dir) =>
                         setZoneShifts((z) => ({
@@ -1185,30 +1378,47 @@ export default function App() {
                       onSolo={() => handleSolo('piano')}
                     />
 
-                    <BayProgram
-                      programs={programs}
-                      activeIndex={activeProgIdx}
-                      bankLabel={BANKS[bankIdx]}
-                      master={master}
-                      organEnabled={organ.enabled}
-                      pianoEnabled={piano.enabled}
-                      synthEnabled={synth.enabled}
-                      organLabel={`1:02 ${organ.model} ${organ.drawbars.slice(0, 3).join('')}`}
-                      pianoLabel={piano.modelName}
-                      synthLabel={(() => {
-                        const activeParts: string[] = [];
-                        (['A', 'B', 'C'] as SynthLayerId[]).forEach((id) => {
-                          const on =
-                            id === 'A' ? synth.layerA : id === 'B' ? synth.layerB : synth.layerC;
-                          if (!on) return;
-                          const cfg = resolveSynthLayer(synth, id);
-                          if (cfg.presetName) activeParts.push(`${id}:${cfg.presetName}`);
-                        });
-                        if (activeParts.length > 0) return activeParts.join(' · ');
-                        return synth.presetName;
-                      })()}
-                      presetLibTarget={presetLibTarget}
-                      morph={morph}
+                    {(() => {
+                      const pianoACfg = resolvePianoLayer(piano, 'A');
+                      const pianoBCfg = resolvePianoLayer(piano, 'B');
+                      const synthACfg = resolveSynthLayer(synth, 'A');
+                      const synthBCfg = resolveSynthLayer(synth, 'B');
+                      const synthCCfg = resolveSynthLayer(synth, 'C');
+                      return (
+                        <BayProgram
+                          programs={programs}
+                          activeIndex={activeProgIdx}
+                          bankLabel={BANKS[bankIdx]}
+                          master={master}
+                          organEnabled={organ.enabled}
+                          pianoAEnabled={piano.enabled && piano.layerA}
+                          pianoBEnabled={piano.enabled && piano.layerB}
+                          synthAEnabled={synth.enabled && synth.layerA}
+                          synthBEnabled={synth.enabled && synth.layerB}
+                          synthCEnabled={synth.enabled && synth.layerC}
+                          organLabel={`1:02 ${organ.model} ${organ.drawbars.slice(0, 3).join('')}`}
+                          pianoALabel={pianoACfg.modelName}
+                          pianoBLabel={pianoBCfg.modelName}
+                          synthALabel={
+                            synthACfg.presetName ||
+                            (synthACfg.samplesMode ? 'Sem sample (.nsmp4)' : 'Analog Osc')
+                          }
+                          synthBLabel={
+                            synthBCfg.presetName ||
+                            (synthBCfg.samplesMode ? 'Sem sample (.nsmp4)' : 'Analog Osc')
+                          }
+                          synthCLabel={
+                            synthCCfg.presetName ||
+                            (synthCCfg.samplesMode ? 'Sem sample (.nsmp4)' : 'Analog Osc')
+                          }
+                          presetLibTarget={presetLibTarget}
+                          pianoActiveLayer={piano.activeLayer ?? 'A'}
+                          synthActiveLayer={synth.activeLayer ?? 'A'}
+                          onSelectPianoLayer={handleSelectPianoLayer}
+                          onCyclePianoPresetLib={handleCyclePianoPresetLib}
+                          onSelectSynthLayer={handleSelectSynthLayer}
+                          onCycleSynthPresetLib={handleCycleSynthPresetLib}
+                          morph={morph}
                       liveMode={liveMode}
                       scene2={scene2}
                       progView={progView}
@@ -1238,7 +1448,14 @@ export default function App() {
                       onTapTempo={handleTapTempo}
                       onPanic={handlePanic}
                       onStoreProgram={handleStoreProgram}
+                      onRenameProgram={(newName) => {
+                        setPrograms((prev) =>
+                          prev.map((p, idx) => (idx === activeProgIdx ? { ...p, name: newName } : p))
+                        );
+                      }}
                     />
+                      );
+                    })()}
 
                     <BaySynth
                       synth={synth}
@@ -1265,6 +1482,7 @@ export default function App() {
                       onSelectFxFocus={setFxFocus}
                     />
                   </div>
+                  </MidiLearnContext.Provider>
 
                   {/* Right Chassis Stamp */}
                   <section className="zone-brand">
@@ -1298,6 +1516,44 @@ export default function App() {
               <div className="wood-cheek right" />
             </div>
           </div>
+
+          {focusSection === 'palco' && hoveredPalco && (
+            <PalcoHologramCard
+              bayId={hoveredPalco.bayId}
+              left={hoveredPalco.left}
+              top={hoveredPalco.top}
+              minViewportTop={hoveredPalco.minViewportTop}
+              arrowOffsetX={hoveredPalco.arrowOffsetX}
+              programs={programs}
+              activeProgIdx={activeProgIdx}
+              bankLabel={BANKS[bankIdx]}
+              master={master}
+              organ={organ}
+              piano={piano}
+              synth={synth}
+              effects={effects}
+              fxFocus={fxFocus}
+              zoneShifts={zoneShifts}
+              morph={morph}
+              liveMode={liveMode}
+              scene2={scene2}
+              progView={progView}
+              soloActive={Boolean(soloBackup)}
+              hasCopiedSection={Boolean(
+                copiedSection && copiedSection.kind === (presetLibTarget ?? fxFocus)
+              )}
+              presetLibTarget={presetLibTarget}
+              importedPianos={importedPianos}
+              importedSynthPresets={importedSynthPresets}
+              synthChannelTimbres={synthChannelTimbres}
+              onMouseEnter={cancelPalcoHide}
+              onMouseLeave={schedulePalcoHide}
+              onOpenSection={() => {
+                const sec = BAY_ID_TO_SECTION[hoveredPalco.bayId];
+                if (sec) handleFocusSection(sec);
+              }}
+            />
+          )}
         </div>
       </main>
 
@@ -1315,6 +1571,8 @@ export default function App() {
         onStartMidiLearn={setMidiLearnTargetId}
         lastMidiMonitor={lastMidiMonitor}
         restoreArchive={restoreArchive}
+        programs={programs}
+        onSetPrograms={setPrograms}
         activeSynthLayer={synth.activeLayer ?? 'A'}
         synthChannelTimbres={synthChannelTimbres}
         onRemoveSynthChannelTimbre={(layer, name) => {
@@ -1330,15 +1588,15 @@ export default function App() {
           }));
         }}
         onSetRestoreArchive={handleSetRestoreArchive}
-        onApplyRestoreEntry={(entry: RestoreEntry, synthLayer?: SynthLayerId) => {
+        onApplyRestoreEntry={(
+          entry: RestoreEntry,
+          synthLayer?: SynthLayerId,
+          pianoLayer?: PianoLayerId
+        ) => {
           if (entry.targetSection === 'piano') {
-            setPiano((p) => ({
-              ...p,
-              enabled: true,
-              layerA: true,
-              category: inferPianoCategory(`${entry.archivePath} ${entry.name}`),
-              modelName: entry.name,
-            }));
+            const targetCh = pianoLayer ?? piano.activeLayer ?? 'A';
+            const cat = inferPianoCategory(`${entry.archivePath} ${entry.name}`);
+            setPiano((p) => applyTimbreToPianoLayer(p, targetCh, cat, entry.name));
           } else if (entry.targetSection === 'synth') {
             const targetCh = synthLayer ?? synth.activeLayer ?? 'A';
             setSynthChannelTimbres((prev) => ({

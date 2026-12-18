@@ -2,12 +2,15 @@ import {
   EffectsState,
   MasterState,
   OrganState,
+  PianoLayerId,
+  PianoLayerParams,
   PianoState,
   ReverbType,
   SynthLayerId,
   SynthLayerParams,
   SynthState,
 } from '../types/nord';
+import { resolvePianoLayer } from '../utils/pianoLayers';
 import {
   ARP_RATE_DIVISIONS,
   arpRateToValue,
@@ -636,6 +639,7 @@ export class NordAudioEngine {
     const imag = new Float32Array(size);
 
     const modelWeight = (idx: number): number => {
+      if (organ.model === 'B3Bass') return idx < 3 ? 1.35 : 0.45;
       if (organ.model === 'Vox') return idx % 2 === 0 ? 1.1 : 0.75;
       if (organ.model === 'Farfisa') return idx > 3 ? 1.25 : 0.9;
       if (organ.model === 'Pipe1' || organ.model === 'Pipe2') return idx < 4 ? 1.15 : 0.85;
@@ -714,7 +718,7 @@ export class NordAudioEngine {
     if (!this.ctx || !this.pianoBus) return;
     const now = this.ctx.currentTime;
     const active = piano.enabled && (piano.layerA || piano.layerB);
-    const level = piano.layerA ? piano.levelA : piano.levelB;
+    const level = Math.max(piano.layerA ? piano.levelA : 0, piano.layerB ? piano.levelB : 0);
     this.pianoBus.gain.setTargetAtTime(active ? level * 0.95 : 0, now, 0.02);
 
     if (this.pianoCompressor && this.pianoCompMakeup) {
@@ -813,10 +817,10 @@ export class NordAudioEngine {
     if (this.synthVibMasterGain) {
       const vibMode = synth.vibratoMode ?? 'off';
       const vibCents =
-        vibMode === 'on'
+        vibMode === 'on' || vibMode === 'ped'
           ? 24
-          : vibMode === 'whl'
-          ? (this.masterState?.modWheel ?? 0) * 38
+          : vibMode === 'whl' || vibMode === 'at'
+          ? Math.max(8, (this.masterState?.modWheel ?? 0) * 38)
           : vibMode === 'dly'
           ? 24
           : 0;
@@ -1483,13 +1487,17 @@ export class NordAudioEngine {
       const v = this.spawnOrganVoice(midiNote, midiNote + this.zoneShifts.org * 12, velocity);
       if (v) spawned.push(v);
     }
-    if (
-      this.pianoState?.enabled &&
-      this.pianoState.modelName.trim().length > 0 &&
-      (this.pianoState.layerA || this.pianoState.layerB)
-    ) {
-      const v = this.spawnPianoVoice(midiNote, midiNote + this.zoneShifts.pno * 12, velocity);
-      if (v) spawned.push(v);
+    if (this.pianoState?.enabled && (this.pianoState.layerA || this.pianoState.layerB)) {
+      const pianoLayers: PianoLayerId[] = [];
+      if (this.pianoState.layerA) pianoLayers.push('A');
+      if (this.pianoState.layerB) pianoLayers.push('B');
+      pianoLayers.forEach((pLayerId) => {
+        const cfg = resolvePianoLayer(this.pianoState, pLayerId);
+        if (cfg.modelName.trim().length > 0) {
+          const v = this.spawnPianoVoice(midiNote, midiNote + this.zoneShifts.pno * 12, velocity, cfg);
+          if (v) spawned.push(v);
+        }
+      });
     }
     if (includeSynth && this.synthState?.enabled) {
       const activeLayers: SynthLayerId[] = [];
@@ -1579,12 +1587,16 @@ export class NordAudioEngine {
   private spawnPianoVoice(
     keyMidi: number,
     pitchedMidi: number,
-    rawVel: number
+    rawVel: number,
+    layerCfg?: PianoLayerParams
   ): ActiveVoice | null {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
     const freq = midiToFreq(pitchedMidi);
     const p = this.pianoState;
+    const pCat = layerCfg?.category ?? p.category;
+    const pModel = layerCfg?.modelName ?? p.modelName;
+    const pTimbre = layerCfg?.timbre ?? p.timbre;
 
     const vel =
       p.kbTouch === 'light'
@@ -1600,28 +1612,39 @@ export class NordAudioEngine {
     const toneFilter = ctx.createBiquadFilter();
     toneFilter.type = 'lowpass';
     const baseCutoff =
-      p.category === 'Clav'
+      pCat === 'Clav'
         ? 5200
-        : p.category === 'Electric'
+        : pCat === 'Electric'
         ? 3400 + vel * 2400
         : 2400 + vel * 4800;
     const timbreMult =
-      p.timbre === 'soft' ? 0.55 : p.timbre === 'bright' ? 1.55 : p.timbre === 'mid' ? 1.05 : 1.0;
+      pTimbre === 'soft'
+        ? 0.55
+        : pTimbre === 'bright'
+        ? 1.55
+        : pTimbre === 'dyno1'
+        ? 1.75
+        : pTimbre === 'dyno2'
+        ? 1.35
+        : pTimbre === 'mid'
+        ? 1.05
+        : 1.0;
     toneFilter.frequency.setValueAtTime(Math.min(16000, baseCutoff * timbreMult), now);
-    toneFilter.Q.value = p.category === 'Clav' ? 2.4 : 0.7;
+    toneFilter.Q.value =
+      pCat === 'Clav' ? 2.4 : pTimbre === 'dyno1' || pTimbre === 'dyno2' ? 1.8 : 0.7;
     toneFilter.connect(voiceOut);
 
     const oscs: OscillatorNode[] = [];
 
-    if (p.category === 'Electric' || p.category === 'Digital') {
+    if (pCat === 'Electric' || pCat === 'Digital') {
       const carrier = ctx.createOscillator();
       carrier.type = 'sine';
       carrier.frequency.setValueAtTime(freq, now);
 
       const mod = ctx.createOscillator();
       mod.type = 'sine';
-      const isDX = p.category === 'Digital';
-      const isWurly = /wurl/i.test(p.modelName);
+      const isDX = pCat === 'Digital';
+      const isWurly = /wurl/i.test(pModel);
       mod.frequency.setValueAtTime(freq * (isDX ? 14 : isWurly ? 3 : 1), now);
 
       const modGain = ctx.createGain();

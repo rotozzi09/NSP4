@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { MasterState, NordProgram } from '../types/nord';
+import React, { useEffect, useRef, useState } from 'react';
+import { useMidiTargetProps } from '../context/MidiLearnContext';
+import { MasterState, MidiTargetParam, NordProgram, PianoLayerId, SynthLayerId } from '../types/nord';
 import { Knob, Led, PillBtn } from './PanelWidgets';
 
 export type PresetLibTarget = 'organ' | 'piano' | 'synth' | null;
@@ -10,12 +11,20 @@ interface BayProgramProps {
   bankLabel: string;
   master: MasterState;
   organEnabled: boolean;
-  pianoEnabled: boolean;
-  synthEnabled: boolean;
+  pianoAEnabled: boolean;
+  pianoBEnabled: boolean;
+  synthAEnabled: boolean;
+  synthBEnabled: boolean;
+  synthCEnabled: boolean;
   organLabel: string;
-  pianoLabel: string;
-  synthLabel: string;
+  pianoALabel: string;
+  pianoBLabel: string;
+  synthALabel: string;
+  synthBLabel: string;
+  synthCLabel: string;
   presetLibTarget: PresetLibTarget;
+  pianoActiveLayer?: PianoLayerId;
+  synthActiveLayer?: SynthLayerId;
   morph: { wheel: boolean; at: boolean; ped: boolean };
   liveMode: boolean;
   scene2: boolean;
@@ -24,6 +33,10 @@ interface BayProgramProps {
   hasCopiedSection: boolean;
   fxSummary: string;
   onSelectPresetLibTarget: (target: 'organ' | 'piano' | 'synth') => void;
+  onSelectPianoLayer?: (layer: PianoLayerId) => void;
+  onCyclePianoPresetLib?: () => void;
+  onSelectSynthLayer?: (layer: SynthLayerId) => void;
+  onCycleSynthPresetLib?: () => void;
   onStepProgramDial: (dir: 1 | -1) => void;
   onSelectProgram: (idx: number) => void;
   onStepBank: (dir: 1 | -1) => void;
@@ -40,6 +53,7 @@ interface BayProgramProps {
   onTapTempo: () => void;
   onPanic: () => void;
   onStoreProgram: () => void;
+  onRenameProgram?: (name: string) => void;
 }
 
 const SLOT_TOP = ['SYSTEM', 'SOUND', 'ORGANIZE', 'AUX KB'];
@@ -51,12 +65,20 @@ export const BayProgram: React.FC<BayProgramProps> = ({
   bankLabel,
   master,
   organEnabled,
-  pianoEnabled,
-  synthEnabled,
+  pianoAEnabled,
+  pianoBEnabled,
+  synthAEnabled,
+  synthBEnabled,
+  synthCEnabled,
   organLabel,
-  pianoLabel,
-  synthLabel,
+  pianoALabel,
+  pianoBLabel,
+  synthALabel,
+  synthBLabel,
+  synthCLabel,
   presetLibTarget,
+  pianoActiveLayer = 'A',
+  synthActiveLayer = 'A',
   morph,
   liveMode,
   scene2,
@@ -65,6 +87,10 @@ export const BayProgram: React.FC<BayProgramProps> = ({
   hasCopiedSection,
   fxSummary,
   onSelectPresetLibTarget,
+  onSelectPianoLayer,
+  onCyclePianoPresetLib,
+  onSelectSynthLayer,
+  onCycleSynthPresetLib,
   onStepProgramDial,
   onSelectProgram,
   onStepBank,
@@ -81,12 +107,44 @@ export const BayProgram: React.FC<BayProgramProps> = ({
   onTapTempo,
   onPanic,
   onStoreProgram,
+  onRenameProgram,
 }) => {
   const [clkFlash, setClkFlash] = useState(false);
   const [storeFlash, setStoreFlash] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const curProg = programs[activeIndex] || programs[0];
   const slotDigits = curProg.slot.split(':')[1] || String(11 + activeIndex);
+
+  const clearMorphProps = useMidiTargetProps('morphClear', 'Clear All Morph Assignments');
+
+  useEffect(() => {
+    setEditingName(false);
+  }, [activeIndex]);
+
+  useEffect(() => {
+    if (editingName) {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+    }
+  }, [editingName]);
+
+  const startEditingName = (e: React.MouseEvent) => {
+    if (!onRenameProgram) return;
+    e.stopPropagation();
+    setDraftName(curProg.name);
+    setEditingName(true);
+  };
+
+  const commitNameEdit = () => {
+    const trimmed = draftName.trim();
+    if (trimmed && onRenameProgram) {
+      onRenameProgram(trimmed);
+    }
+    setEditingName(false);
+  };
 
   const handleTap = () => {
     setClkFlash(true);
@@ -124,23 +182,27 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                 size="sm"
                 onClick={() => onChangeMorph({ wheel: !morph.wheel })}
                 title="Morph Assign: Mod Wheel"
+                midiTarget="morphWheel"
               />
               <PillBtn
                 size="sm"
                 onClick={() => onChangeMorph({ at: !morph.at })}
                 title="Morph Assign: Aftertouch"
+                midiTarget="morphAt"
               />
               <PillBtn
                 size="sm"
                 onClick={() => onChangeMorph({ ped: !morph.ped })}
                 title="Morph Assign: Control Pedal"
+                midiTarget="morphPed"
               />
             </div>
             <span
               className="lbl lbl-xs"
+              data-panel-control="true"
               style={{ textAlign: 'center', cursor: 'pointer' }}
               onClick={onClearMorph}
-              title="Clear All Morph Assignments"
+              {...clearMorphProps}
             >
               CLEAR MORPH
             </span>
@@ -159,6 +221,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
             size="sm"
             onClick={() => onChangeMaster({ splitCount: (master.splitCount + 1) % 4 })}
             title="Toggle Keyboard Split Points"
+            midiTarget="splitToggle"
           />
           <span className="lbl lbl-xs">SET KEY</span>
         </div>
@@ -166,7 +229,12 @@ export const BayProgram: React.FC<BayProgramProps> = ({
         <div className="prog-top-mini">
           <span className="lbl-pill-white">MST CLK</span>
           <span className="lbl lbl-xs">TAP/SET ▽</span>
-          <PillBtn size="sm" onClick={handleTap} title={`Tap Tempo (${master.bpm} BPM)`} />
+          <PillBtn
+            size="sm"
+            onClick={handleTap}
+            title={`Tap Tempo (${master.bpm} BPM)`}
+            midiTarget="tapTempo"
+          />
           <div className="ns-row">
             <Led sm on={clkFlash} color="red" />
             <span className="lbl lbl-xs">PEDAL TAP</span>
@@ -179,7 +247,12 @@ export const BayProgram: React.FC<BayProgramProps> = ({
             <Led sm on={master.octaveShift !== 0} color="red" />
             <span className="lbl lbl-xs">ON/SET ▽</span>
           </div>
-          <PillBtn size="sm" onClick={onPanic} title="All Notes Off / Panic" />
+          <PillBtn
+            size="sm"
+            onClick={onPanic}
+            title="All Notes Off / Panic"
+            midiTarget="panic"
+          />
           <span className="lbl lbl-xs">PANIC</span>
         </div>
       </div>
@@ -193,7 +266,12 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               <Led sm on={storeFlash} color="red" />
               <span className="lbl lbl-xs">STORE</span>
             </div>
-            <PillBtn variant="red" onClick={handleStore} title="Store Current Settings" />
+            <PillBtn
+              variant="red"
+              onClick={handleStore}
+              title="Store Current Settings"
+              midiTarget="programStore"
+            />
             <span className="lbl lbl-xs">STORE AS...</span>
             <span className="lbl lbl-xs lbl-muted">PAGE NAME</span>
           </div>
@@ -216,13 +294,24 @@ export const BayProgram: React.FC<BayProgramProps> = ({
             size="enc"
             onStep={onStepProgramDial}
             title="Trocar Programas (A:11...A:18)"
+            midiTarget="programDial"
           />
 
           <div className="ns-col" style={{ gap: '2px' }}>
             <span className="lbl lbl-xs">◀ PAGE/CAT ▶</span>
             <div className="ns-row" style={{ gap: '3px' }}>
-              <PillBtn size="sm" onClick={() => onStepBank(-1)} title="Previous Bank" />
-              <PillBtn size="sm" onClick={() => onStepBank(1)} title="Next Bank" />
+              <PillBtn
+                size="sm"
+                onClick={() => onStepBank(-1)}
+                title="Previous Bank"
+                midiTarget="bankPrev"
+              />
+              <PillBtn
+                size="sm"
+                onClick={() => onStepBank(1)}
+                title="Next Bank"
+                midiTarget="bankNext"
+              />
             </div>
             <span className="lbl lbl-xs">◀ BANK ▶</span>
           </div>
@@ -237,6 +326,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               size="sm"
               onClick={onToggleLiveMode}
               title="Toggle Live Scratch Mode"
+              midiTarget="liveMode"
             />
             <div className="ns-row" style={{ gap: '3px' }}>
               <Led sm />
@@ -267,6 +357,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               size="sm"
               onClick={onToggleScene2}
               title="Switch Active Layer A / Layer B Scene"
+              midiTarget="scene2"
             />
             <div className="ns-row" style={{ gap: '3px' }}>
               <Led sm />
@@ -279,51 +370,123 @@ export const BayProgram: React.FC<BayProgramProps> = ({
         <div className="prog-col-mid">
           <div className="preset-lib-box">
             <div className="preset-lib-hdr">PRESET LIBRARY</div>
-            <div className="ns-row ns-around" style={{ padding: '3px 4px 1px' }}>
-              <div
-                className="ns-row"
-                style={{ gap: '2px', cursor: 'pointer' }}
-                onClick={() => onSelectPresetLibTarget('organ')}
-              >
-                <Led sm on={presetLibTarget === 'organ'} color="red" />
-                <span className="lbl lbl-xs">ORGAN</span>
+            <div className="preset-lib-columns">
+              {/* ORGAN Column: 1 LED */}
+              <div className="preset-lib-item">
+                <div
+                  className="preset-lib-leds"
+                  onClick={() => onSelectPresetLibTarget('organ')}
+                  title="Organ Preset Library"
+                >
+                  <Led sm on={presetLibTarget === 'organ'} color="red" />
+                  <span className={`lbl lbl-xs ${presetLibTarget === 'organ' ? 'text-white font-bold' : ''}`}>
+                    ORGAN
+                  </span>
+                </div>
+                <PillBtn
+                  size="sm"
+                  onClick={() => onSelectPresetLibTarget('organ')}
+                  title="Organ Preset Library"
+                  midiTarget="presetLibOrgan"
+                />
               </div>
-              <div
-                className="ns-row"
-                style={{ gap: '2px', cursor: 'pointer' }}
-                onClick={() => onSelectPresetLibTarget('piano')}
-              >
-                <Led sm on={presetLibTarget === 'piano'} color="red" />
-                <span className="lbl lbl-xs">PIANO</span>
+
+              {/* PIANO Column: 2 LEDs (A and B) */}
+              <div className="preset-lib-item">
+                <span
+                  className="lbl lbl-xs preset-lib-title"
+                  onClick={onCyclePianoPresetLib || (() => onSelectPresetLibTarget('piano'))}
+                  title="Piano Preset Library (Clique para alternar canal A / B)"
+                >
+                  PIANO
+                </span>
+                <div className="preset-lib-leds">
+                  <div
+                    className="preset-channel-led"
+                    onClick={() => (onSelectPianoLayer ? onSelectPianoLayer('A') : onSelectPresetLibTarget('piano'))}
+                    title="Piano Canal A"
+                  >
+                    <Led sm on={presetLibTarget === 'piano' && pianoActiveLayer === 'A'} color="red" />
+                    <span className={`lbl lbl-xs ${presetLibTarget === 'piano' && pianoActiveLayer === 'A' ? 'text-white font-bold' : ''}`}>
+                      A
+                    </span>
+                  </div>
+                  <div
+                    className="preset-channel-led"
+                    onClick={() => (onSelectPianoLayer ? onSelectPianoLayer('B') : onSelectPresetLibTarget('piano'))}
+                    title="Piano Canal B"
+                  >
+                    <Led sm on={presetLibTarget === 'piano' && pianoActiveLayer === 'B'} color="red" />
+                    <span className={`lbl lbl-xs ${presetLibTarget === 'piano' && pianoActiveLayer === 'B' ? 'text-white font-bold' : ''}`}>
+                      B
+                    </span>
+                  </div>
+                </div>
+                <PillBtn
+                  size="sm"
+                  onClick={onCyclePianoPresetLib || (() => onSelectPresetLibTarget('piano'))}
+                  title="Piano Preset Library (Alterna entre canal A e B)"
+                  midiTarget="presetLibPiano"
+                />
               </div>
-              <div
-                className="ns-row"
-                style={{ gap: '2px', cursor: 'pointer' }}
-                onClick={() => onSelectPresetLibTarget('synth')}
-              >
-                <Led sm on={presetLibTarget === 'synth'} color="red" />
-                <span className="lbl lbl-xs">SYNTH</span>
+
+              {/* SYNTH Column: 3 LEDs (A, B, and C) */}
+              <div className="preset-lib-item">
+                <span
+                  className="lbl lbl-xs preset-lib-title"
+                  onClick={onCycleSynthPresetLib || (() => onSelectPresetLibTarget('synth'))}
+                  title="Synth Preset Library (Clique para alternar canal A / B / C)"
+                >
+                  SYNTH
+                </span>
+                <div className="preset-lib-leds">
+                  <div
+                    className="preset-channel-led"
+                    onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('A') : onSelectPresetLibTarget('synth'))}
+                    title="Synth Canal A"
+                  >
+                    <Led sm on={presetLibTarget === 'synth' && synthActiveLayer === 'A'} color="red" />
+                    <span className={`lbl lbl-xs ${presetLibTarget === 'synth' && synthActiveLayer === 'A' ? 'text-white font-bold' : ''}`}>
+                      A
+                    </span>
+                  </div>
+                  <div
+                    className="preset-channel-led"
+                    onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('B') : onSelectPresetLibTarget('synth'))}
+                    title="Synth Canal B"
+                  >
+                    <Led sm on={presetLibTarget === 'synth' && synthActiveLayer === 'B'} color="red" />
+                    <span className={`lbl lbl-xs ${presetLibTarget === 'synth' && synthActiveLayer === 'B' ? 'text-white font-bold' : ''}`}>
+                      B
+                    </span>
+                  </div>
+                  <div
+                    className="preset-channel-led"
+                    onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('C') : onSelectPresetLibTarget('synth'))}
+                    title="Synth Canal C"
+                  >
+                    <Led sm on={presetLibTarget === 'synth' && synthActiveLayer === 'C'} color="red" />
+                    <span className={`lbl lbl-xs ${presetLibTarget === 'synth' && synthActiveLayer === 'C' ? 'text-white font-bold' : ''}`}>
+                      C
+                    </span>
+                  </div>
+                </div>
+                <PillBtn
+                  size="sm"
+                  onClick={onCycleSynthPresetLib || (() => onSelectPresetLibTarget('synth'))}
+                  title="Synth Preset Library (Alterna entre canal A, B e C)"
+                  midiTarget="presetLibSynth"
+                />
               </div>
             </div>
-            <div className="ns-row ns-around" style={{ padding: '2px 4px' }}>
-              <PillBtn
-                size="sm"
-                onClick={() => onSelectPresetLibTarget('organ')}
-                title="Organ Preset Library"
-              />
-              <PillBtn
-                size="sm"
-                onClick={() => onSelectPresetLibTarget('piano')}
-                title="Piano Preset Library"
-              />
-              <PillBtn
-                size="sm"
-                onClick={() => onSelectPresetLibTarget('synth')}
-                title="Synth Preset Library"
-              />
-            </div>
-            <div className="lbl lbl-xs" style={{ textAlign: 'center', paddingBottom: '2px' }}>
-              {presetLibTarget ? `${presetLibTarget.toUpperCase()} PRESETS` : 'SINGLE LAYER'}
+            <div className="preset-lib-status-bar">
+              {presetLibTarget === 'organ'
+                ? 'ORGAN PRESETS'
+                : presetLibTarget === 'piano'
+                ? `PIANO · CANAL ${pianoActiveLayer}`
+                : presetLibTarget === 'synth'
+                ? `SYNTH · CANAL ${synthActiveLayer}`
+                : 'SINGLE LAYER'}
             </div>
           </div>
 
@@ -334,7 +497,32 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                 {liveMode ? 'LIVE' : `${bankLabel}:${slotDigits}`}
                 {scene2 ? ' · SCN II' : ''}
               </div>
-              <div className="prog-name">{curProg.name}</div>
+              {editingName ? (
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  className="prog-name-input"
+                  data-panel-control="true"
+                  maxLength={24}
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  onBlur={commitNameEdit}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') commitNameEdit();
+                    if (e.key === 'Escape') setEditingName(false);
+                  }}
+                />
+              ) : (
+                <div
+                  className={`prog-name ${onRenameProgram ? 'editable' : ''}`}
+                  data-panel-control="true"
+                  onClick={startEditingName}
+                  title={onRenameProgram ? 'Clique para renomear este preset' : undefined}
+                >
+                  {curProg.name}
+                </div>
+              )}
             </div>
             {progView ? (
               <div className="prog-layers">
@@ -357,24 +545,102 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               </div>
             ) : (
               <div className="prog-layers">
-                <div className="prog-layer-row">
+                <div
+                  className={`prog-layer-row ${presetLibTarget === 'organ' ? 'active-preset-target' : ''}`}
+                  onClick={() => onSelectPresetLibTarget('organ')}
+                  title="Selecionar Organ para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
                   <span>
-                    <span className={`oled-tag ${organEnabled ? '' : 'off'}`}>O</span>
-                    {organEnabled ? organLabel : ''}
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${organEnabled ? '' : 'off'}`}>O</span>
+                    </span>
+                    <span className="prog-layer-text">{organEnabled ? organLabel : ''}</span>
                   </span>
                   <span />
                 </div>
-                <div className="prog-layer-row">
+                <div
+                  className={`prog-layer-row ${(presetLibTarget === 'piano' && pianoActiveLayer === 'A') ? 'active-preset-target' : ''}`}
+                  onClick={() => (onSelectPianoLayer ? onSelectPianoLayer('A') : onSelectPresetLibTarget('piano'))}
+                  title="Selecionar Piano Canal A para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
                   <span>
-                    <span className={`oled-tag ${pianoEnabled ? '' : 'off'}`}>P</span>
-                    {pianoEnabled ? pianoLabel || 'Sem timbre (.npno)' : ''}
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${pianoAEnabled ? '' : 'off'}`}>P</span>
+                      <span className={`oled-tag ${pianoAEnabled ? '' : 'off'}`}>A</span>
+                    </span>
+                    <span className="prog-layer-text">
+                      {pianoAEnabled ? pianoALabel || 'Sem timbre (.npno)' : ''}
+                    </span>
                   </span>
-                  <span>{pianoEnabled && pianoLabel ? 'XL' : ''}</span>
+                  <span>{pianoAEnabled && pianoALabel ? 'XL' : ''}</span>
                 </div>
-                <div className="prog-layer-row">
+                <div
+                  className={`prog-layer-row ${(presetLibTarget === 'piano' && pianoActiveLayer === 'B') ? 'active-preset-target' : ''}`}
+                  onClick={() => (onSelectPianoLayer ? onSelectPianoLayer('B') : onSelectPresetLibTarget('piano'))}
+                  title="Selecionar Piano Canal B para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
                   <span>
-                    <span className={`oled-tag ${synthEnabled ? '' : 'off'}`}>S</span>
-                    {synthEnabled ? synthLabel || 'Analog Osc' : ''}
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${pianoBEnabled ? '' : 'off'}`}>P</span>
+                      <span className={`oled-tag ${pianoBEnabled ? '' : 'off'}`}>B</span>
+                    </span>
+                    <span className="prog-layer-text">
+                      {pianoBEnabled ? pianoBLabel || 'Sem timbre (.npno)' : ''}
+                    </span>
+                  </span>
+                  <span>{pianoBEnabled && pianoBLabel ? 'XL' : ''}</span>
+                </div>
+                <div
+                  className={`prog-layer-row ${(presetLibTarget === 'synth' && synthActiveLayer === 'A') ? 'active-preset-target' : ''}`}
+                  onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('A') : onSelectPresetLibTarget('synth'))}
+                  title="Selecionar Synth Canal A para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <span>
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${synthAEnabled ? '' : 'off'}`}>S</span>
+                      <span className={`oled-tag ${synthAEnabled ? '' : 'off'}`}>A</span>
+                    </span>
+                    <span className="prog-layer-text">
+                      {synthAEnabled ? synthALabel || 'Analog Osc' : ''}
+                    </span>
+                  </span>
+                  <span />
+                </div>
+                <div
+                  className={`prog-layer-row ${(presetLibTarget === 'synth' && synthActiveLayer === 'B') ? 'active-preset-target' : ''}`}
+                  onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('B') : onSelectPresetLibTarget('synth'))}
+                  title="Selecionar Synth Canal B para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <span>
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${synthBEnabled ? '' : 'off'}`}>S</span>
+                      <span className={`oled-tag ${synthBEnabled ? '' : 'off'}`}>B</span>
+                    </span>
+                    <span className="prog-layer-text">
+                      {synthBEnabled ? synthBLabel || 'Analog Osc' : ''}
+                    </span>
+                  </span>
+                  <span />
+                </div>
+                <div
+                  className={`prog-layer-row ${(presetLibTarget === 'synth' && synthActiveLayer === 'C') ? 'active-preset-target' : ''}`}
+                  onClick={() => (onSelectSynthLayer ? onSelectSynthLayer('C') : onSelectPresetLibTarget('synth'))}
+                  title="Selecionar Synth Canal C para alterar timbre"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <span>
+                    <span className="oled-tag-slot">
+                      <span className={`oled-tag ${synthCEnabled ? '' : 'off'}`}>S</span>
+                      <span className={`oled-tag ${synthCEnabled ? '' : 'off'}`}>C</span>
+                    </span>
+                    <span className="prog-layer-text">
+                      {synthCEnabled ? synthCLabel || 'Analog Osc' : ''}
+                    </span>
                   </span>
                   <span />
                 </div>
@@ -396,6 +662,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                     size="sm"
                     onClick={() => onSelectProgram(idx)}
                     title={programs[idx]?.name}
+                    midiTarget={`programSlot${idx + 1}` as MidiTargetParam}
                   />
                   <span className="lbl" style={{ fontSize: '5.8px' }}>
                     {SLOT_TOP[idx]}
@@ -412,6 +679,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                     size="sm"
                     onClick={() => onSelectProgram(idx)}
                     title={programs[idx]?.name}
+                    midiTarget={`programSlot${idx + 1}` as MidiTargetParam}
                   />
                   <span className="lbl" style={{ fontSize: '5.8px' }}>
                     {SLOT_BOT[idx - 4]}
@@ -430,6 +698,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               size="sm"
               onClick={onToggleProgView}
               title="Toggle OLED Program / System Params View"
+              midiTarget="progView"
             />
             <span className="lbl" style={{ fontSize: '6px' }}>
               PRESET NAME
@@ -455,6 +724,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                 size="sm"
                 onClick={onToggleSolo}
                 title="Solo / Unsolo Focused Section"
+                midiTarget="programSolo"
               />
               <span className="lbl lbl-xs">UNDO</span>
             </div>
@@ -471,6 +741,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                 size="sm"
                 onClick={onInitActiveSection}
                 title="Reset Focused Section (Layer Init)"
+                midiTarget="sectionInit"
               />
               <span className="lbl" style={{ fontSize: '6px' }}>
                 LAYER INIT
@@ -488,6 +759,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                     ? 'Paste Copied Section Settings'
                     : 'Copy Focused Section Settings'
                 }
+                midiTarget="sectionCopyPaste"
               />
               <span className="lbl" style={{ fontSize: '6px' }}>
                 {hasCopiedSection ? 'PASTE READY' : 'PASTE ‡'}
@@ -502,6 +774,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
               vert
               onClick={onShiftExit}
               title="Exit Sub-View / Clear Preset Library Mode"
+              midiTarget="shiftExit"
             />
             <span className="lbl lbl-dark lbl-xs">EXIT</span>
           </div>
