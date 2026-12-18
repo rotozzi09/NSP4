@@ -1,3 +1,4 @@
+# Build workflow for Nord Stage 4 Native (macOS Universal & Windows x64)
 name: Build Native Nord Stage 4 (Windows & macOS)
 
 on:
