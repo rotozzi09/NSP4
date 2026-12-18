@@ -1,0 +1,333 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace {
+inline void setParamNormalized(juce::AudioProcessorValueTreeState& apvts,
+                               const juce::String& paramId,
+                               float rawValue) {
+    if (auto* param = apvts.getParameter(paramId)) {
+        param->setValueNotifyingHost(param->convertTo0to1(rawValue));
+    }
+}
+} // namespace
+
+NordStage4Processor::NordStage4Processor()
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts_(*this, nullptr, "NORD_STAGE_4_STATE", createParameterLayout()) {
+    loadFactoryProgram(0);
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createParameterLayout() {
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("masterLevel", 1), "Master Level", 0.0f, 1.0f, 0.85f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("bpm", 1), "Master BPM", 40.0f, 220.0f, 112.0f));
+
+    // Organ
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("organOn", 1), "Organ On", true));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("organLevel", 1), "Organ Level", 0.0f, 1.0f, 0.86f));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("organModel", 1), "Organ Model", 0, 4, 0));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("percussion", 1), "Organ Percussion", 0, 2, 2));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("rotaryOn", 1), "Rotary On", true));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("rotarySpeed", 1), "Rotary Speed", 0, 2, 2));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("rotaryDrive", 1), "Rotary Drive", 0.0f, 1.0f, 0.24f));
+
+    for (int i = 0; i < 9; ++i) {
+        const float def = (i < 3) ? 8.0f : (i == 8 ? 4.0f : 0.0f);
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("drawbar" + juce::String(i), 1),
+            "Drawbar " + juce::String(i + 1),
+            0.0f, 8.0f, def));
+    }
+
+    // Piano
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("pianoOn", 1), "Piano On", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("pianoLevel", 1), "Piano Level", 0.0f, 1.0f, 0.72f));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("pianoCat", 1), "Piano Category", 0, 4, 0));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("pianoBright", 1), "Piano Brightness", 0.0f, 1.0f, 0.55f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("stringRes", 1), "String Resonance", true));
+
+    // Synth
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("synthOn", 1), "Synth On", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("synthLevel", 1), "Synth Level", 0.0f, 1.0f, 0.65f));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("synthWave", 1), "Synth Waveform", 0, 5, 0));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("cutoff", 1), "Filter Freq", 0.0f, 1.0f, 0.65f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("resonance", 1), "Filter Res", 0.0f, 1.0f, 0.16f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("filterEnv", 1), "Filter Env", 0.0f, 1.0f, 0.35f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("attack", 1), "Synth Attack", 0.0f, 1.0f, 0.04f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("decay", 1), "Synth Decay", 0.0f, 1.0f, 0.40f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("release", 1), "Synth Release", 0.0f, 1.0f, 0.35f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("unison", 1), "Synth Unison", 0.0f, 1.0f, 0.45f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("arpOn", 1), "Arpeggiator On", false));
+
+    // Effects
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("mod1On", 1), "Mod 1 On", false));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("mod1Type", 1), "Mod 1 Type", 0, 3, 1));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("mod1Rate", 1), "Mod 1 Rate", 0.0f, 1.0f, 0.42f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("mod1Amt", 1), "Mod 1 Amount", 0.0f, 1.0f, 0.35f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("mod2On", 1), "Mod 2 On", false));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("mod2Type", 1), "Mod 2 Type", 0, 3, 0));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("mod2Rate", 1), "Mod 2 Rate", 0.0f, 1.0f, 0.32f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("mod2Amt", 1), "Mod 2 Amount", 0.0f, 1.0f, 0.40f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("ampOn", 1), "Amp Sim On", true));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("ampModel", 1), "Amp Model", 0, 5, 3));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("ampDrive", 1), "Amp Drive", 0.0f, 1.0f, 0.25f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("delayOn", 1), "Delay On", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("delayMs", 1), "Delay Tempo Ms", 60.0f, 1000.0f, 340.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("delayFb", 1), "Delay Feedback", 0.0f, 0.85f, 0.30f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("delayWet", 1), "Delay Amount", 0.0f, 1.0f, 0.22f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("delayPingPong", 1), "Delay PingPong", true));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("compOn", 1), "Compressor On", true));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("compAmt", 1), "Compressor Amount", 0.0f, 1.0f, 0.28f));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("reverbOn", 1), "Reverb On", true));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("reverbType", 1), "Reverb Type", 0, 5, 3));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("reverbWet", 1), "Reverb Amount", 0.0f, 1.0f, 0.28f));
+
+    return { params.begin(), params.end() };
+}
+
+nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
+    nord::LiveParamsSnapshot s;
+    auto getF = [this](const char* id) { return apvts_.getRawParameterValue(id)->load(); };
+    auto getB = [this](const char* id) { return apvts_.getRawParameterValue(id)->load() > 0.5f; };
+    auto getI = [this](const char* id) { return static_cast<int>(std::lround(apvts_.getRawParameterValue(id)->load())); };
+
+    s.masterLevel = getF("masterLevel");
+    s.bpm = getF("bpm");
+
+    s.organOn = getB("organOn");
+    s.organLevel = getF("organLevel");
+    s.organModel = getI("organModel");
+    s.percussion = getI("percussion");
+    s.rotaryOn = getB("rotaryOn");
+    s.rotarySpeed = getI("rotarySpeed");
+    s.rotaryDrive = getF("rotaryDrive");
+    for (int i = 0; i < 9; ++i) {
+        const juce::String dbId = "drawbar" + juce::String(i);
+        s.drawbars[static_cast<size_t>(i)] = apvts_.getRawParameterValue(dbId)->load();
+    }
+
+    s.pianoOn = getB("pianoOn");
+    s.pianoLevel = getF("pianoLevel");
+    s.pianoCat = getI("pianoCat");
+    s.pianoBright = getF("pianoBright");
+    s.stringRes = getB("stringRes");
+
+    s.synthOn = getB("synthOn");
+    s.synthLevel = getF("synthLevel");
+    s.synthWave = getI("synthWave");
+    s.cutoff = getF("cutoff");
+    s.resonance = getF("resonance");
+    s.filterEnv = getF("filterEnv");
+    s.attack = getF("attack");
+    s.decay = getF("decay");
+    s.release = getF("release");
+    s.unison = getF("unison");
+    s.arpOn = getB("arpOn");
+
+    s.mod1On = getB("mod1On");
+    s.mod1Type = getI("mod1Type");
+    s.mod1Rate = getF("mod1Rate");
+    s.mod1Amt = getF("mod1Amt");
+
+    s.mod2On = getB("mod2On");
+    s.mod2Type = getI("mod2Type");
+    s.mod2Rate = getF("mod2Rate");
+    s.mod2Amt = getF("mod2Amt");
+
+    s.ampOn = getB("ampOn");
+    s.ampModel = getI("ampModel");
+    s.ampDrive = getF("ampDrive");
+
+    s.delayOn = getB("delayOn");
+    s.delayMs = getF("delayMs");
+    s.delayFb = getF("delayFb");
+    s.delayWet = getF("delayWet");
+    s.delayPingPong = getB("delayPingPong");
+
+    s.compOn = getB("compOn");
+    s.compAmt = getF("compAmt");
+
+    s.reverbOn = getB("reverbOn");
+    s.reverbType = getI("reverbType");
+    s.reverbWet = getF("reverbWet");
+
+    return s;
+}
+
+void NordStage4Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    dspEngine_.prepare(sampleRate, samplesPerBlock);
+}
+
+void NordStage4Processor::releaseResources() {
+    dspEngine_.reset();
+}
+
+bool NordStage4Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+void NordStage4Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
+    juce::ScopedNoDenormals noDenormals;
+
+    keyboardState_.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
+    const auto snapshot = readParamsSnapshot();
+    dspEngine_.process(buffer, midiMessages, snapshot);
+}
+
+juce::AudioProcessorEditor* NordStage4Processor::createEditor() {
+    return new NordStage4Editor(*this);
+}
+
+int NordStage4Processor::getNumPrograms() {
+    return static_cast<int>(nord::getFactoryPrograms().size());
+}
+
+int NordStage4Processor::getCurrentProgram() {
+    return currentProgramIndex_;
+}
+
+void NordStage4Processor::setCurrentProgram(int index) {
+    loadFactoryProgram(index);
+}
+
+const juce::String NordStage4Processor::getProgramName(int index) {
+    const auto& list = nord::getFactoryPrograms();
+    if (index >= 0 && index < static_cast<int>(list.size()))
+        return list[static_cast<size_t>(index)].code + " " + list[static_cast<size_t>(index)].name;
+    return {};
+}
+
+void NordStage4Processor::changeProgramName(int, const juce::String&) {}
+
+void NordStage4Processor::loadFactoryProgram(int index) {
+    const auto& list = nord::getFactoryPrograms();
+    if (list.empty()) return;
+
+    currentProgramIndex_ = std::clamp(index, 0, static_cast<int>(list.size()) - 1);
+    const auto& p = list[static_cast<size_t>(currentProgramIndex_)];
+
+    setParamNormalized(apvts_, "organOn", p.organOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "organLevel", p.organLevel);
+    setParamNormalized(apvts_, "organModel", static_cast<float>(p.organModel));
+    setParamNormalized(apvts_, "percussion", static_cast<float>(p.percussion));
+    setParamNormalized(apvts_, "rotaryOn", p.rotaryOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "rotarySpeed", static_cast<float>(p.rotarySpeed));
+    setParamNormalized(apvts_, "rotaryDrive", p.rotaryDrive);
+    for (int i = 0; i < 9; ++i) {
+        setParamNormalized(apvts_, "drawbar" + juce::String(i), static_cast<float>(p.drawbars[static_cast<size_t>(i)]));
+    }
+
+    setParamNormalized(apvts_, "pianoOn", p.pianoOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "pianoLevel", p.pianoLevel);
+    setParamNormalized(apvts_, "pianoCat", static_cast<float>(p.pianoCat));
+    setParamNormalized(apvts_, "pianoBright", p.pianoBrightness);
+    setParamNormalized(apvts_, "stringRes", p.stringRes ? 1.f : 0.f);
+
+    setParamNormalized(apvts_, "synthOn", p.synthOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "synthLevel", p.synthLevel);
+    setParamNormalized(apvts_, "synthWave", static_cast<float>(p.synthWave));
+    setParamNormalized(apvts_, "cutoff", p.cutoff);
+    setParamNormalized(apvts_, "resonance", p.resonance);
+    setParamNormalized(apvts_, "filterEnv", p.filterEnv);
+    setParamNormalized(apvts_, "attack", p.attack);
+    setParamNormalized(apvts_, "decay", p.decay);
+    setParamNormalized(apvts_, "release", p.release);
+    setParamNormalized(apvts_, "unison", p.unison);
+    setParamNormalized(apvts_, "arpOn", p.arpOn ? 1.f : 0.f);
+
+    setParamNormalized(apvts_, "mod1On", p.mod1On ? 1.f : 0.f);
+    setParamNormalized(apvts_, "mod1Type", static_cast<float>(p.mod1Type));
+    setParamNormalized(apvts_, "mod1Rate", p.mod1Rate);
+    setParamNormalized(apvts_, "mod1Amt", p.mod1Amt);
+
+    setParamNormalized(apvts_, "mod2On", p.mod2On ? 1.f : 0.f);
+    setParamNormalized(apvts_, "mod2Type", static_cast<float>(p.mod2Type));
+    setParamNormalized(apvts_, "mod2Rate", p.mod2Rate);
+    setParamNormalized(apvts_, "mod2Amt", p.mod2Amt);
+
+    setParamNormalized(apvts_, "ampOn", p.ampOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "ampModel", static_cast<float>(p.ampModel));
+    setParamNormalized(apvts_, "ampDrive", p.ampDrive);
+
+    setParamNormalized(apvts_, "delayOn", p.delayOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "delayMs", p.delayMs);
+    setParamNormalized(apvts_, "delayFb", p.delayFb);
+    setParamNormalized(apvts_, "delayWet", p.delayWet);
+    setParamNormalized(apvts_, "delayPingPong", p.delayPingPong ? 1.f : 0.f);
+
+    setParamNormalized(apvts_, "compOn", p.compOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "compAmt", p.compAmt);
+
+    setParamNormalized(apvts_, "reverbOn", p.reverbOn ? 1.f : 0.f);
+    setParamNormalized(apvts_, "reverbType", static_cast<float>(p.reverbType));
+    setParamNormalized(apvts_, "reverbWet", p.reverbWet);
+}
+
+void NordStage4Processor::getStateInformation(juce::MemoryBlock& destData) {
+    auto state = apvts_.copyState();
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    copyXmlToBinary(*xml, destData);
+}
+
+void NordStage4Processor::setStateInformation(const void* data, int sizeInBytes) {
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState && xmlState->hasTagName(apvts_.state.getType())) {
+        apvts_.replaceState(juce::ValueTree::fromXml(*xmlState));
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
+    return new NordStage4Processor();
+}

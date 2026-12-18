@@ -1,0 +1,6 @@
+{
+  "name": "Nord Stage 4",
+  "description": "Estação de trabalho musical interativa inspirada no Nord Stage 4 com seções de Órgão (Drawbars + Leslie), Piano, Sintetizador, Efeitos em tempo real, Pitch Stick, suporte MIDI e teclado tocável.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

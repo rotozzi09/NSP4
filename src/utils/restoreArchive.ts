@@ -1,0 +1,390 @@
+import { PianoCategory, RestoreArchiveData, RestoreEntry, TimbreFormat } from '../types/nord';
+
+export function inferPianoCategory(nameOrPath: string): PianoCategory {
+  const s = nameOrPath.toLowerCase();
+  if (/clav/.test(s)) return 'Clav';
+  if (/upright|bambino|amber|mellow|felt|rain|honky|queen|blueswede|black/.test(s)) return 'Upright';
+  if (
+    /ep\d|rhodes|wurl|suit|tine|mki|mkii|mkv|sparkle|nefertiti|stockholm|electric/.test(s) &&
+    !/electric grand|cp80/.test(s)
+  ) {
+    return 'Electric';
+  }
+  if (/dx7|fm\b|digital|mks/.test(s)) return 'Digital';
+  if (/cp80|harpsichord|marimba|celesta|misc|vibraphone/.test(s)) return 'Misc';
+  return 'Grand';
+}
+
+const LFH_SIG = 0x04034b50;
+const CDH_SIG = 0x02014b50;
+const EOCD_SIG = 0x06054b50;
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+export function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function readAscii(bytes: Uint8Array, start: number, len: number): string {
+  let out = '';
+  const end = Math.min(bytes.length, start + len);
+  for (let i = start; i < end; i++) {
+    const ch = bytes[i];
+    if (ch >= 32 && ch <= 126) out += String.fromCharCode(ch);
+  }
+  return out;
+}
+
+function detectFormat(path: string): {
+  format: TimbreFormat;
+  targetSection: RestoreEntry['targetSection'];
+} {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.ns4p') || lower.endsWith('.ns4l')) {
+    return { format: 'ns4p', targetSection: 'program' };
+  }
+  if (lower.endsWith('.npno')) {
+    return { format: 'npno', targetSection: 'piano' };
+  }
+  if (lower.endsWith('.nsmp4')) {
+    return { format: 'nsmp4', targetSection: 'synth' };
+  }
+  if (lower.endsWith('.nsmp3')) {
+    return { format: 'nsmp3', targetSection: 'synth' };
+  }
+  if (lower.endsWith('.sf2')) {
+    return { format: 'sf2', targetSection: 'piano' };
+  }
+  if (lower.endsWith('.sf3')) {
+    return { format: 'sf3', targetSection: 'piano' };
+  }
+  if (lower.endsWith('.sfz')) {
+    return { format: 'sfz', targetSection: 'synth' };
+  }
+  if (lower.endsWith('.ns4o')) {
+    return { format: 'preset', targetSection: 'organ' };
+  }
+  if (lower.endsWith('.ns4n')) {
+    return { format: 'preset', targetSection: 'piano' };
+  }
+  if (lower.endsWith('.ns4y')) {
+    return { format: 'preset', targetSection: 'synth' };
+  }
+  return { format: 'preset', targetSection: 'other' };
+}
+
+function parseCbinTag(bytes: Uint8Array): { tag?: string; bank?: string } {
+  if (bytes.length < 48) return {};
+  const magic = readAscii(bytes, 0, 4);
+  if (magic !== 'CBIN') return {};
+  const tag = readAscii(bytes, 8, 4).trim();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const bankIdx = view.getUint16(12, true);
+  const locIdx = view.getUint16(14, true);
+  const bankChar = String.fromCharCode(65 + Math.min(7, bankIdx));
+  const row = Math.floor(locIdx / 8) + 1;
+  const col = (locIdx % 8) + 1;
+  return {
+    tag,
+    bank: tag === 'ns4p' ? `${bankChar}:${row}${col}` : undefined,
+  };
+}
+
+function countSfzRegions(text: string): number {
+  const matches = text.match(/<region>/gi);
+  return matches ? matches.length : 0;
+}
+
+function parseSoundFontName(bytes: Uint8Array): string | undefined {
+  if (bytes.length < 24) return undefined;
+  if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'sfbk') {
+    return undefined;
+  }
+  const limit = Math.min(bytes.length - 8, 2048);
+  for (let i = 12; i < limit; i++) {
+    if (readAscii(bytes, i, 4) === 'INAM') {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const size = view.getUint32(i + 4, true);
+      if (size > 0 && i + 8 + size <= bytes.length) {
+        return readAscii(bytes, i + 8, size).trim() || undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function fileBaseName(path: string): string {
+  const parts = path.split('/');
+  const file = parts[parts.length - 1] || path;
+  return file.replace(/\.[^.]+$/, '');
+}
+
+/**
+ * Parses a Nord Stage 4 Restore / Bundle (.ns4b / .ns4 / .ns4pbundle) PKZIP archive.
+ * Nord archives use compression method 0 (ZIP_STORED), allowing exact zero-dependency reading
+ * and lossless re-packing when adding/removing entries.
+ */
+export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): RestoreArchiveData {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+
+  // Locate End of Central Directory (EOCD)
+  let eocdOffset = -1;
+  const searchStart = Math.max(0, bytes.length - 65558);
+  for (let i = bytes.length - 22; i >= searchStart; i--) {
+    if (view.getUint32(i, true) === EOCD_SIG) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset < 0) {
+    throw new Error('Arquivo inválido: estrutura PKZIP (.ns4b / .ns4) não encontrada.');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  const entries: RestoreEntry[] = [];
+  let manifestXml = '';
+  let productVersion = '';
+  let cursor = cdOffset;
+
+  for (let i = 0; i < totalEntries && cursor + 46 <= bytes.length; i++) {
+    if (view.getUint32(cursor, true) !== CDH_SIG) break;
+    const compMethod = view.getUint16(cursor + 10, true);
+    const compSize = view.getUint32(cursor + 20, true);
+    const uncompSize = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+
+    const entryPath = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (entryPath.endsWith('/')) continue;
+
+    let rawBytes: Uint8Array | undefined;
+    if (
+      compMethod === 0 &&
+      localHeaderOffset + 30 <= bytes.length &&
+      view.getUint32(localHeaderOffset, true) === LFH_SIG
+    ) {
+      const lfhNameLen = view.getUint16(localHeaderOffset + 26, true);
+      const lfhExtraLen = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+      if (dataStart + compSize <= bytes.length) {
+        rawBytes = bytes.slice(dataStart, dataStart + compSize);
+      }
+    }
+
+    if (entryPath.toLowerCase() === 'meta.xml' && rawBytes) {
+      manifestXml = decoder.decode(rawBytes);
+      const verMatch = manifestXml.match(/product_version\s*=\s*["']([^"']+)["']/i);
+      if (verMatch) productVersion = verMatch[1];
+    }
+
+    const { format, targetSection } = detectFormat(entryPath);
+    const cbin = rawBytes ? parseCbinTag(rawBytes) : {};
+    const zonesCount =
+      format === 'sfz' && rawBytes ? countSfzRegions(decoder.decode(rawBytes)) : undefined;
+
+    entries.push({
+      id: `entry-${i}-${entryPath}`,
+      archivePath: entryPath,
+      name: fileBaseName(entryPath),
+      format,
+      targetSection,
+      bank: cbin.bank,
+      sizeBytes: uncompSize || compSize,
+      cbinTag: cbin.tag,
+      zonesCount,
+      rawBytes,
+    });
+  }
+
+  return {
+    fileName,
+    productVersion: productVersion || 'NS4 Restore',
+    manifestXml,
+    totalBytes: bytes.length,
+    entries,
+  };
+}
+
+export function createEmptyRestoreArchive(): RestoreArchiveData {
+  const manifestXml =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<backup file_version="1" backup_format_version="1" product_id="46" product_version="166" product_build="2934" product_content_version="0" manager_version="918" manager_build="1444"/>\n';
+  const manifestBytes = new TextEncoder().encode(manifestXml);
+
+  return {
+    fileName: 'Custom Stage 4 Restore.ns4b',
+    productVersion: '166',
+    manifestXml,
+    totalBytes: manifestBytes.length,
+    entries: [
+      {
+        id: 'meta-xml',
+        archivePath: 'meta.xml',
+        name: 'meta',
+        format: 'preset',
+        targetSection: 'other',
+        sizeBytes: manifestBytes.length,
+        rawBytes: manifestBytes,
+      },
+    ],
+  };
+}
+
+export function inspectSingleTimbreFile(
+  fileName: string,
+  buffer: ArrayBuffer,
+  preferredFolder?: 'Piano' | 'Sample' | 'Program'
+): RestoreEntry {
+  const bytes = new Uint8Array(buffer);
+  const { format, targetSection } = detectFormat(fileName);
+  const cbin = parseCbinTag(bytes);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+
+  let displayName = fileBaseName(fileName);
+  let zonesCount: number | undefined;
+
+  if (format === 'sfz') {
+    zonesCount = countSfzRegions(decoder.decode(bytes));
+  } else if (format === 'sf2' || format === 'sf3') {
+    displayName = parseSoundFontName(bytes) || displayName;
+  }
+
+  const folder =
+    preferredFolder ??
+    (format === 'npno' || format === 'sf2' || format === 'sf3'
+      ? 'Piano/Custom'
+      : format === 'ns4p'
+      ? 'Program/Bank G'
+      : 'Sample/Custom');
+
+  return {
+    id: `added-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    archivePath: `${folder}/${fileName}`,
+    name: displayName,
+    format,
+    targetSection,
+    bank: cbin.bank,
+    sizeBytes: bytes.length,
+    cbinTag: cbin.tag,
+    zonesCount,
+    isAdded: true,
+    rawBytes: bytes,
+  };
+}
+
+/**
+ * Builds a valid ZIP_STORED (.ns4b) archive preserving untouched entries and appending
+ * newly imported timbres so the resulting Restore can be reopened or exported.
+ */
+export function buildRestoreArchiveBlob(archive: RestoreArchiveData): Blob {
+  const encoder = new TextEncoder();
+  const validEntries = archive.entries.filter((e) => e.rawBytes && e.rawBytes.length >= 0);
+
+  const hasMeta = validEntries.some((e) => e.archivePath.toLowerCase() === 'meta.xml');
+  const entriesToWrite: Array<{ path: string; data: Uint8Array }> = validEntries.map((e) => ({
+    path: e.archivePath,
+    data: e.rawBytes!,
+  }));
+
+  if (!hasMeta) {
+    entriesToWrite.unshift({
+      path: 'meta.xml',
+      data: encoder.encode(
+        archive.manifestXml ||
+          '<?xml version="1.0" encoding="UTF-8"?>\n<backup file_version="1" backup_format_version="1" product_id="46" product_version="166"/>\n'
+      ),
+    });
+  }
+
+  const localChunks: Uint8Array[] = [];
+  const centralChunks: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const item of entriesToWrite) {
+    const nameBytes = encoder.encode(item.path);
+    const data = item.data;
+    const sum = crc32(data);
+
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const lfhView = new DataView(lfh.buffer);
+    lfhView.setUint32(0, LFH_SIG, true);
+    lfhView.setUint16(4, 20, true); // version needed
+    lfhView.setUint16(6, 0x0800, true); // UTF-8
+    lfhView.setUint16(8, 0, true); // ZIP_STORED (0)
+    lfhView.setUint16(10, 0, true);
+    lfhView.setUint16(12, 0x0021, true);
+    lfhView.setUint32(14, sum, true);
+    lfhView.setUint32(18, data.length, true);
+    lfhView.setUint32(22, data.length, true);
+    lfhView.setUint16(26, nameBytes.length, true);
+    lfhView.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cdhView = new DataView(cdh.buffer);
+    cdhView.setUint32(0, CDH_SIG, true);
+    cdhView.setUint16(4, 20, true);
+    cdhView.setUint16(6, 20, true);
+    cdhView.setUint16(8, 0x0800, true);
+    cdhView.setUint16(10, 0, true);
+    cdhView.setUint16(12, 0, true);
+    cdhView.setUint16(14, 0x0021, true);
+    cdhView.setUint32(16, sum, true);
+    cdhView.setUint32(20, data.length, true);
+    cdhView.setUint32(24, data.length, true);
+    cdhView.setUint16(28, nameBytes.length, true);
+    cdhView.setUint16(30, 0, true);
+    cdhView.setUint16(32, 0, true);
+    cdhView.setUint16(34, 0, true);
+    cdhView.setUint16(36, 0, true);
+    cdhView.setUint32(38, 0, true);
+    cdhView.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+
+    localChunks.push(lfh, data);
+    centralChunks.push(cdh);
+    offset += lfh.length + data.length;
+  }
+
+  const cdSize = centralChunks.reduce((acc, c) => acc + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const eocdView = new DataView(eocd.buffer);
+  eocdView.setUint32(0, EOCD_SIG, true);
+  eocdView.setUint16(4, 0, true);
+  eocdView.setUint16(6, 0, true);
+  eocdView.setUint16(8, entriesToWrite.length, true);
+  eocdView.setUint16(10, entriesToWrite.length, true);
+  eocdView.setUint32(12, cdSize, true);
+  eocdView.setUint32(16, offset, true);
+  eocdView.setUint16(20, 0, true);
+
+  const blobParts: BlobPart[] = [
+    ...localChunks.map((u) => u.buffer as ArrayBuffer),
+    ...centralChunks.map((u) => u.buffer as ArrayBuffer),
+    eocd.buffer as ArrayBuffer,
+  ];
+  return new Blob(blobParts, { type: 'application/octet-stream' });
+}

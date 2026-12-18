@@ -1,0 +1,1365 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  applyNativeAudioConfig,
+  DEFAULT_NS4_MIDI_MAPPINGS,
+  detectDefaultBackend,
+} from './audio/nativeBridge';
+import { nordEngine } from './audio/nordEngine';
+import { BayEffects } from './components/BayEffects';
+import { BayMaster } from './components/BayMaster';
+import { BayOrgan } from './components/BayOrgan';
+import { BayPiano, ImportedPianoOption } from './components/BayPiano';
+import { BayProgram, PresetLibTarget } from './components/BayProgram';
+import { BaySynth, ImportedSynthOption } from './components/BaySynth';
+import { Keybed } from './components/Keybed';
+import { MenuModal } from './components/MenuModal';
+import { FACTORY_PROGRAMS } from './data/presets';
+import {
+  EffectsState,
+  LiveAudioConfig,
+  LiveMidiConfig,
+  MasterState,
+  NordProgram,
+  OrganState,
+  PianoState,
+  RestoreArchiveData,
+  RestoreEntry,
+  SynthLayerId,
+  SynthState,
+} from './types/nord';
+import { inferPianoCategory } from './utils/restoreArchive';
+import {
+  applyTimbreToSynthLayer,
+  patchSynthState,
+  resolveSynthLayer,
+  switchSynthActiveLayer,
+} from './utils/synthLayers';
+
+const ORGAN_PRESETS: Array<Pick<OrganState, 'model' | 'drawbars' | 'percussion' | 'vibrato' | 'rotarySpeed'>> = [
+  { model: 'B3', drawbars: [7, 4, 8, 5, 4, 5, 7, 5, 5], percussion: '3rd', vibrato: 'C3', rotarySpeed: 'slow' },
+  { model: 'B3', drawbars: [8, 8, 8, 0, 0, 0, 0, 0, 4], percussion: '3rd', vibrato: 'C3', rotarySpeed: 'fast' },
+  { model: 'B3', drawbars: [8, 6, 8, 4, 0, 0, 0, 0, 0], percussion: '2nd', vibrato: 'off', rotarySpeed: 'slow' },
+  { model: 'Vox', drawbars: [6, 4, 8, 7, 5, 6, 4, 6, 4], percussion: 'off', vibrato: 'V2', rotarySpeed: 'slow' },
+  { model: 'Farfisa', drawbars: [8, 6, 7, 8, 6, 7, 8, 5, 6], percussion: 'off', vibrato: 'V3', rotarySpeed: 'stop' },
+  { model: 'Pipe1', drawbars: [8, 5, 8, 6, 4, 6, 5, 4, 7], percussion: 'off', vibrato: 'off', rotarySpeed: 'stop' },
+];
+
+type FocusSection = 'full' | 'palco' | 'master-organ' | 'piano-program' | 'synth' | 'fx';
+
+const BAY_ID_MAP: Record<Exclude<FocusSection, 'full' | 'palco'>, string[]> = {
+  'master-organ': ['bay-master', 'bay-organ'],
+  'piano-program': ['bay-piano', 'bay-program'],
+  synth: ['bay-synth'],
+  fx: ['bay-fx'],
+};
+
+const BAY_ID_TO_SECTION: Record<string, Exclude<FocusSection, 'full' | 'palco'>> = {
+  'bay-master': 'master-organ',
+  'bay-organ': 'master-organ',
+  'bay-piano': 'piano-program',
+  'bay-program': 'piano-program',
+  'bay-synth': 'synth',
+  'bay-fx': 'fx',
+};
+
+const SECTION_TABS: Array<[FocusSection, string]> = [
+  ['full', 'Full Panel'],
+  ['palco', 'Palco'],
+  ['master-organ', 'Master+Organ'],
+  ['piano-program', 'Piano+Program'],
+  ['synth', 'Synth'],
+  ['fx', 'Layer Effects'],
+];
+
+const BANKS = ['A', 'B', 'C', 'D'];
+
+const KEY_TO_SEMITONE: Record<string, number> = {
+  a: 0,
+  w: 1,
+  s: 2,
+  e: 3,
+  d: 4,
+  f: 5,
+  t: 6,
+  g: 7,
+  y: 8,
+  h: 9,
+  u: 10,
+  j: 11,
+  k: 12,
+  o: 13,
+  l: 14,
+  p: 15,
+  ';': 16,
+  "'": 17,
+};
+
+const SPLIT_LED_POSITIONS = [
+  '17.5%',
+  '25.0%',
+  '33.4%',
+  '40.6%',
+  '47.8%',
+  '55.0%',
+  '62.2%',
+  '69.4%',
+  '76.6%',
+  '83.8%',
+];
+
+export default function App() {
+  const [programs, setPrograms] = useState<NordProgram[]>(() =>
+    JSON.parse(JSON.stringify(FACTORY_PROGRAMS))
+  );
+  const [activeProgIdx, setActiveProgIdx] = useState(0);
+  const [bankIdx, setBankIdx] = useState(0);
+
+  const [organ, setOrgan] = useState<OrganState>(() => ({ ...FACTORY_PROGRAMS[0].organ }));
+  const [piano, setPiano] = useState<PianoState>(() => ({ ...FACTORY_PROGRAMS[0].piano }));
+  const [synth, setSynth] = useState<SynthState>(() => ({ ...FACTORY_PROGRAMS[0].synth }));
+  const [effects, setEffects] = useState<EffectsState>(() =>
+    JSON.parse(JSON.stringify(FACTORY_PROGRAMS[0].effects))
+  );
+  const [master, setMaster] = useState<MasterState>({
+    masterLevel: 0.84,
+    bpm: 114,
+    splitCount: 1,
+    splitNote: 60,
+    octaveShift: 0,
+    sustain: false,
+    pitchBend: 0,
+    modWheel: 0,
+  });
+
+  const [fxFocus, setFxFocus] = useState<'organ' | 'piano' | 'synth'>('synth');
+  const [presetLibTarget, setPresetLibTarget] = useState<PresetLibTarget>(null);
+  const [zoneShifts, setZoneShifts] = useState({ org: 0, pno: 0, syn: 0 });
+  const [morph, setMorph] = useState({ wheel: true, at: false, ped: false });
+  const [liveMode, setLiveMode] = useState(false);
+  const [scene2, setScene2] = useState(false);
+  const [progView, setProgView] = useState(false);
+  const [soloBackup, setSoloBackup] = useState<{
+    organ: boolean;
+    piano: boolean;
+    synth: boolean;
+  } | null>(null);
+  const [copiedSection, setCopiedSection] = useState<
+    | { kind: 'organ'; data: OrganState }
+    | { kind: 'piano'; data: PianoState }
+    | { kind: 'synth'; data: SynthState }
+    | null
+  >(null);
+  const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
+  const [audioActive, setAudioActive] = useState(false);
+  const [demoPlaying, setDemoPlaying] = useState(false);
+
+  // Single Menu Modal + Live Stage Audio / MIDI / Restore state
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [audioConfig, setAudioConfig] = useState<LiveAudioConfig>(() => ({
+    backend: detectDefaultBackend(),
+    deviceId: 'default',
+    sampleRate: 48000,
+    bufferSize: 128,
+    outputGain: 1.0,
+    monoSum: false,
+  }));
+  const [midiConfig, setMidiConfig] = useState<LiveMidiConfig>({
+    selectedInputId: 'all',
+    globalChannel: 'omni',
+    velocityCurve: 'medium',
+    sustainPolarity: 'normal',
+    programChangeEnabled: true,
+    ccMappings: DEFAULT_NS4_MIDI_MAPPINGS,
+  });
+  const [midiLearnTargetId, setMidiLearnTargetId] = useState<string | null>(null);
+  const [lastMidiMonitor, setLastMidiMonitor] = useState('Aguardando MIDI...');
+  const [restoreArchive, setRestoreArchive] = useState<RestoreArchiveData | null>(null);
+  const [synthChannelTimbres, setSynthChannelTimbres] = useState<Record<SynthLayerId, string[]>>({
+    A: [],
+    B: [],
+    C: [],
+  });
+
+  const importedPianos = useMemo<ImportedPianoOption[]>(() => {
+    if (!restoreArchive) return [];
+    return restoreArchive.entries
+      .filter((e) => e.targetSection === 'piano')
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        category: inferPianoCategory(`${e.archivePath} ${e.name}`),
+      }));
+  }, [restoreArchive]);
+
+  const importedSynthPresets = useMemo<ImportedSynthOption[]>(() => {
+    if (!restoreArchive) return [];
+    return restoreArchive.entries
+      .filter((e) => e.targetSection === 'synth')
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+      }));
+  }, [restoreArchive]);
+
+  const handleSetRestoreArchive = useCallback(
+    (nextArchive: RestoreArchiveData | null) => {
+      setRestoreArchive(nextArchive);
+      const nextPianos = (nextArchive?.entries ?? []).filter((e) => e.targetSection === 'piano');
+      if (nextPianos.length === 0) {
+        setPiano((curr) => ({ ...curr, modelName: '', enabled: false }));
+      } else {
+        setPiano((curr) => {
+          const stillExists = curr.modelName && nextPianos.some((e) => e.name === curr.modelName);
+          if (stillExists) return curr;
+          const first = nextPianos[0];
+          return {
+            ...curr,
+            enabled: true,
+            layerA: true,
+            category: inferPianoCategory(`${first.archivePath} ${first.name}`),
+            modelName: first.name,
+          };
+        });
+      }
+    },
+    []
+  );
+
+  // Viewport & hardware display states
+  const [keybedMode, setKeybedMode] = useState<'73' | '88'>('88');
+  const [keybedVisible, setKeybedVisible] = useState(true);
+  const [focusSection, setFocusSection] = useState<FocusSection>('full');
+  const [zoom, setZoom] = useState(0.65);
+
+  const viewportRef = useRef<HTMLElement>(null);
+  const chassisRef = useRef<HTMLDivElement>(null);
+  const boundsRef = useRef<HTMLDivElement>(null);
+  const scalerRef = useRef<HTMLDivElement>(null);
+
+  const tapTimesRef = useRef<number[]>([]);
+  const pitchDragRef = useRef<{ active: boolean; startX: number }>({
+    active: false,
+    startX: 0,
+  });
+  const modDragRef = useRef<{ active: boolean; startY: number }>({
+    active: false,
+    startY: 0,
+  });
+  const demoTimersRef = useRef<number[]>([]);
+  const qwertyPressedRef = useRef<Map<string, number>>(new Map());
+  const lastFocusTimeRef = useRef<number>(0);
+
+  // Sync audio engine with current panel state
+  useEffect(() => {
+    nordEngine.syncOrgan(organ);
+  }, [organ]);
+
+  useEffect(() => {
+    nordEngine.syncPiano(piano);
+  }, [piano]);
+
+  useEffect(() => {
+    nordEngine.syncSynth(synth);
+  }, [synth]);
+
+  useEffect(() => {
+    nordEngine.syncEffects(effects);
+  }, [effects]);
+
+  useEffect(() => {
+    nordEngine.syncMaster({
+      ...master,
+      masterLevel: master.masterLevel * audioConfig.outputGain,
+    });
+  }, [master, audioConfig.outputGain]);
+
+  useEffect(() => {
+    applyNativeAudioConfig(audioConfig).catch(() => {
+      // ignore outside native host
+    });
+  }, [audioConfig]);
+
+  useEffect(() => {
+    nordEngine.syncZoneShifts(zoneShifts);
+  }, [zoneShifts]);
+
+  useEffect(() => {
+    nordEngine.syncMorph(morph);
+  }, [morph]);
+
+  const unlockAudio = useCallback(async () => {
+    await nordEngine.ensureStarted();
+    nordEngine.syncOrgan(organ);
+    nordEngine.syncPiano(piano);
+    nordEngine.syncSynth(synth);
+    nordEngine.syncEffects(effects);
+    nordEngine.syncMaster(master);
+    nordEngine.syncZoneShifts(zoneShifts);
+    nordEngine.syncMorph(morph);
+    setAudioActive(true);
+  }, [organ, piano, synth, effects, master, zoneShifts, morph]);
+
+  const handleNoteDown = useCallback(
+    async (midi: number, velocity = 0.86) => {
+      if (!audioActive) {
+        await unlockAudio();
+      }
+      setActiveNotes((prev) => {
+        const next = new Set(prev);
+        next.add(midi);
+        return next;
+      });
+      await nordEngine.noteOn(midi, velocity);
+    },
+    [audioActive, unlockAudio]
+  );
+
+  const handleNoteUp = useCallback((midi: number) => {
+    setActiveNotes((prev) => {
+      if (!prev.has(midi)) return prev;
+      const next = new Set(prev);
+      next.delete(midi);
+      return next;
+    });
+    nordEngine.noteOff(midi);
+  }, []);
+
+  const handlePanic = useCallback(() => {
+    nordEngine.panic();
+    setActiveNotes(new Set());
+    demoTimersRef.current.forEach((t) => window.clearTimeout(t));
+    demoTimersRef.current = [];
+    setDemoPlaying(false);
+  }, []);
+
+  // Load program preset
+  const handleSelectProgram = useCallback((idx: number) => {
+    setPrograms((curr) => {
+      const target = curr[idx];
+      if (target) {
+        setActiveProgIdx(idx);
+        setOrgan(JSON.parse(JSON.stringify(target.organ)));
+        setPiano(JSON.parse(JSON.stringify(target.piano)));
+        setSynth(JSON.parse(JSON.stringify(target.synth)));
+        setEffects(JSON.parse(JSON.stringify(target.effects)));
+      }
+      return curr;
+    });
+  }, []);
+
+  const handleStoreProgram = useCallback(() => {
+    setPrograms((prev) =>
+      prev.map((p, idx) =>
+        idx === activeProgIdx
+          ? {
+              ...p,
+              organ: JSON.parse(JSON.stringify(organ)),
+              piano: JSON.parse(JSON.stringify(piano)),
+              synth: JSON.parse(JSON.stringify(synth)),
+              effects: JSON.parse(JSON.stringify(effects)),
+              pianoLabel: piano.modelName,
+              synthLabel: synth.presetName,
+            }
+          : p
+      )
+    );
+  }, [activeProgIdx, organ, piano, synth, effects]);
+
+  const handleTapTempo = useCallback(() => {
+    const now = performance.now();
+    const list = tapTimesRef.current.filter((t) => now - t < 2000);
+    list.push(now);
+    tapTimesRef.current = list;
+    if (list.length >= 2) {
+      const diffs: number[] = [];
+      for (let i = 1; i < list.length; i++) diffs.push(list[i] - list[i - 1]);
+      const avg = diffs.reduce((a, b) => a + b, 0) / diffs.length;
+      const bpm = Math.max(45, Math.min(220, Math.round(60000 / avg)));
+      setMaster((m) => ({ ...m, bpm }));
+    }
+  }, []);
+
+  const handleSolo = useCallback((sec: 'organ' | 'piano' | 'synth') => {
+    setSoloBackup(null);
+    setOrgan((o) => ({ ...o, enabled: sec === 'organ' }));
+    setPiano((p) => ({ ...p, enabled: sec === 'piano' }));
+    setSynth((s) => ({ ...s, enabled: sec === 'synth' }));
+  }, []);
+
+  const handleToggleProgramSolo = useCallback(() => {
+    if (soloBackup) {
+      setOrgan((o) => ({ ...o, enabled: soloBackup.organ }));
+      setPiano((p) => ({ ...p, enabled: soloBackup.piano }));
+      setSynth((s) => ({ ...s, enabled: soloBackup.synth }));
+      setSoloBackup(null);
+    } else {
+      setSoloBackup({
+        organ: organ.enabled,
+        piano: piano.enabled,
+        synth: synth.enabled,
+      });
+      setOrgan((o) => ({ ...o, enabled: fxFocus === 'organ' }));
+      setPiano((p) => ({ ...p, enabled: fxFocus === 'piano' }));
+      setSynth((s) => ({ ...s, enabled: fxFocus === 'synth' }));
+    }
+  }, [soloBackup, organ.enabled, piano.enabled, synth.enabled, fxFocus]);
+
+  const handleToggleScene2 = useCallback(() => {
+    setScene2((prev) => !prev);
+    setOrgan((o) => ({ ...o, layerA: !o.layerA, layerB: !o.layerB }));
+    setPiano((p) => ({ ...p, layerA: !p.layerA, layerB: !p.layerB }));
+    setSynth((s) => ({
+      ...s,
+      layerA: !s.layerA,
+      layerB: !s.layerB,
+    }));
+  }, []);
+
+  const handleInitActiveSection = useCallback(() => {
+    const target = presetLibTarget ?? fxFocus;
+    if (target === 'organ') {
+      setOrgan((o) => ({
+        ...o,
+        enabled: true,
+        model: 'B3',
+        drawbars: [8, 8, 8, 0, 0, 0, 0, 0, 0],
+        percussion: 'off',
+        vibrato: 'off',
+        rotarySpeed: 'slow',
+        rotaryDrive: 0.15,
+      }));
+    } else if (target === 'piano') {
+      const firstImported = importedPianos[0];
+      setPiano((p) => ({
+        ...p,
+        enabled: Boolean(firstImported),
+        category: firstImported?.category ?? 'Grand',
+        modelName: firstImported?.name ?? '',
+        timbre: 'none',
+        softRelease: false,
+        stringRes: true,
+        kbTouch: 'medium',
+        unison: 0,
+        dynComp: 0,
+        pedNoise: true,
+      }));
+    } else {
+      setSynth((s) =>
+        patchSynthState(s, {
+          enabled: true,
+          presetName: '',
+          wave: 'saw',
+          detune: 0,
+          cutoff: 0.85,
+          resonance: 0.08,
+          filterEnv: 0.15,
+          attack: 0.01,
+          decay: 0.35,
+          release: 0.18,
+          unison: 0,
+          glide: 0,
+          arpEnabled: false,
+          samplesMode: false,
+          kbHold: false,
+          voiceMode: 'poly',
+          vibratoMode: 'off',
+          lfoAmount: 0,
+          oscEnvToPitch: false,
+          filterEnabled: true,
+          filterType: 'lp12',
+          filterEnvEnabled: true,
+        })
+      );
+    }
+  }, [presetLibTarget, fxFocus, importedPianos]);
+
+  const handleCopyOrPasteSection = useCallback(() => {
+    const target = presetLibTarget ?? fxFocus;
+    if (copiedSection && copiedSection.kind === target) {
+      if (copiedSection.kind === 'organ') {
+        setOrgan(JSON.parse(JSON.stringify(copiedSection.data)));
+      } else if (copiedSection.kind === 'piano') {
+        setPiano(JSON.parse(JSON.stringify(copiedSection.data)));
+      } else {
+        setSynth(JSON.parse(JSON.stringify(copiedSection.data)));
+      }
+      setCopiedSection(null);
+      return;
+    }
+    if (target === 'organ') {
+      setCopiedSection({ kind: 'organ', data: JSON.parse(JSON.stringify(organ)) });
+    } else if (target === 'piano') {
+      setCopiedSection({ kind: 'piano', data: JSON.parse(JSON.stringify(piano)) });
+    } else {
+      setCopiedSection({ kind: 'synth', data: JSON.parse(JSON.stringify(synth)) });
+    }
+  }, [presetLibTarget, fxFocus, copiedSection, organ, piano, synth]);
+
+  const handleShiftExit = useCallback(() => {
+    setPresetLibTarget(null);
+    setProgView(false);
+  }, []);
+
+  const handleSelectPresetLibTarget = useCallback((target: 'organ' | 'piano' | 'synth') => {
+    setPresetLibTarget((curr) => (curr === target ? null : target));
+  }, []);
+
+  const handleStepProgramDial = useCallback(
+    (dir: 1 | -1) => {
+      const next = (activeProgIdx + dir + programs.length) % programs.length;
+      handleSelectProgram(next);
+    },
+    [activeProgIdx, programs.length, handleSelectProgram]
+  );
+
+  const handleStepModelDial = useCallback(
+    (dir: 1 | -1) => {
+      if (presetLibTarget === 'organ') {
+        setOrgan((curr) => {
+          const idx = ORGAN_PRESETS.findIndex(
+            (p) =>
+              p.model === curr.model &&
+              p.drawbars.every((d, i) => d === curr.drawbars[i])
+          );
+          const next =
+            ORGAN_PRESETS[
+              ((idx < 0 ? 0 : idx) + dir + ORGAN_PRESETS.length) % ORGAN_PRESETS.length
+            ];
+          return { ...curr, ...next, enabled: true };
+        });
+        return;
+      }
+      if (presetLibTarget === 'synth') {
+        setSynth((curr) => {
+          const targetCh = curr.activeLayer ?? 'A';
+          const chList = synthChannelTimbres[targetCh];
+          const pool =
+            chList.length > 0 ? chList : importedSynthPresets.map((p) => p.name);
+          if (pool.length === 0) return curr;
+          const idx = pool.indexOf(curr.presetName);
+          const nextIdx =
+            idx < 0
+              ? dir > 0
+                ? 0
+                : pool.length - 1
+              : (idx + dir + pool.length) % pool.length;
+          return applyTimbreToSynthLayer(curr, targetCh, pool[nextIdx]);
+        });
+        return;
+      }
+      if (importedPianos.length === 0) return;
+      setPiano((curr) => {
+        const idx = importedPianos.findIndex((p) => p.name === curr.modelName);
+        const nextIdx =
+          idx < 0
+            ? dir > 0
+              ? 0
+              : importedPianos.length - 1
+            : (idx + dir + importedPianos.length) % importedPianos.length;
+        const next = importedPianos[nextIdx];
+        const forceEnable = presetLibTarget === 'piano';
+        return {
+          ...curr,
+          category: next.category,
+          modelName: next.name,
+          enabled: forceEnable ? true : curr.enabled,
+          layerA: forceEnable ? true : curr.layerA,
+        };
+      });
+    },
+    [presetLibTarget, importedPianos, importedSynthPresets, synthChannelTimbres]
+  );
+
+  // Demo playback
+  const toggleDemo = useCallback(async () => {
+    if (demoPlaying) {
+      handlePanic();
+      return;
+    }
+    await unlockAudio();
+    setDemoPlaying(true);
+    const progression = [
+      [60, 64, 67, 71], // Cmaj7
+      [57, 60, 64, 67], // Am7
+      [53, 57, 60, 64], // Fmaj7
+      [55, 59, 62, 65], // G7
+    ];
+    const timers: number[] = [];
+    progression.forEach((chord, idx) => {
+      const startMs = idx * 1450;
+      const endMs = startMs + 1320;
+      timers.push(
+        window.setTimeout(() => {
+          chord.forEach((n) => handleNoteDown(n, 0.8));
+        }, startMs)
+      );
+      timers.push(
+        window.setTimeout(() => {
+          chord.forEach((n) => handleNoteUp(n));
+        }, endMs)
+      );
+    });
+    timers.push(
+      window.setTimeout(() => {
+        setDemoPlaying(false);
+      }, progression.length * 1450 + 150)
+    );
+    demoTimersRef.current = timers;
+  }, [demoPlaying, handlePanic, unlockAudio, handleNoteDown, handleNoteUp]);
+
+  // Computer Keyboard Play (A-' / W-P / Z,X / Space)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const k = e.key.toLowerCase();
+
+      if (k === 'escape') {
+        handlePanic();
+        return;
+      }
+      if (k === ' ') {
+        e.preventDefault();
+        setMaster((m) => ({ ...m, sustain: true }));
+        return;
+      }
+      if (k === 'z') {
+        setMaster((m) => ({ ...m, octaveShift: Math.max(-2, m.octaveShift - 1) }));
+        return;
+      }
+      if (k === 'x') {
+        setMaster((m) => ({ ...m, octaveShift: Math.min(2, m.octaveShift + 1) }));
+        return;
+      }
+      const semi = KEY_TO_SEMITONE[k];
+      if (semi !== undefined) {
+        const midi = 60 + master.octaveShift * 12 + semi;
+        qwertyPressedRef.current.set(k, midi);
+        handleNoteDown(midi, 0.86);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (k === ' ') {
+        setMaster((m) => ({ ...m, sustain: false }));
+        return;
+      }
+      const midi = qwertyPressedRef.current.get(k);
+      if (midi !== undefined) {
+        qwertyPressedRef.current.delete(k);
+        handleNoteUp(midi);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [master.octaveShift, handleNoteDown, handleNoteUp, handlePanic]);
+
+  // Web MIDI Support with Live Channel, Velocity Curve, Sustain Polarity, CC Mapping & MIDI Learn
+  const midiConfigRef = useRef(midiConfig);
+  midiConfigRef.current = midiConfig;
+  const midiLearnRef = useRef(midiLearnTargetId);
+  midiLearnRef.current = midiLearnTargetId;
+
+  useEffect(() => {
+    if (!navigator.requestMIDIAccess) return;
+    let activeAccess: MIDIAccess | null = null;
+
+    const handleMappedCc = (target: LiveMidiConfig['ccMappings'][number]['target'], norm: number, rawVal: number) => {
+      if (target === 'masterLevel') setMaster((m) => ({ ...m, masterLevel: norm }));
+      else if (target === 'modWheel') setMaster((m) => ({ ...m, modWheel: norm }));
+      else if (target === 'sustain') {
+        const inv = midiConfigRef.current.sustainPolarity === 'inverted';
+        const down = inv ? rawVal < 64 : rawVal >= 64;
+        setMaster((m) => ({ ...m, sustain: down }));
+      } else if (target === 'rotarySpeed') {
+        setOrgan((o) => ({
+          ...o,
+          rotaryOn: true,
+          rotarySpeed: rawVal >= 64 ? 'fast' : 'slow',
+        }));
+      } else if (target === 'organLevelA') setOrgan((o) => ({ ...o, levelA: norm }));
+      else if (target === 'pianoLevelA') setPiano((p) => ({ ...p, levelA: norm }));
+      else if (target === 'synthLevelA') setSynth((s) => ({ ...s, levelA: norm }));
+      else if (target === 'synthCutoff') setSynth((s) => patchSynthState(s, { cutoff: norm }));
+      else if (target === 'synthResonance') setSynth((s) => patchSynthState(s, { resonance: norm }));
+      else if (target === 'synthAttack') setSynth((s) => patchSynthState(s, { attack: norm }));
+      else if (target === 'synthRelease') setSynth((s) => patchSynthState(s, { release: norm }));
+      else if (target === 'delayWet') {
+        setEffects((fx) => ({ ...fx, delay: { ...fx.delay, dryWet: norm } }));
+      } else if (target === 'reverbWet') {
+        setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, dryWet: norm } }));
+      }
+    };
+
+    const bindInputs = (access: MIDIAccess) => {
+      const selectedId = midiConfigRef.current.selectedInputId;
+      access.inputs.forEach((input) => {
+        if (selectedId !== 'all' && input.id !== selectedId) {
+          input.onmidimessage = null;
+          return;
+        }
+        input.onmidimessage = (msg: MIDIMessageEvent) => {
+          const data = msg.data;
+          if (!data || data.length < 2) return;
+          const status = data[0] & 0xf0;
+          const ch = (data[0] & 0x0f) + 1;
+          const d1 = data[1];
+          const d2 = data[2] ?? 0;
+
+          const cfg = midiConfigRef.current;
+          if (cfg.globalChannel !== 'omni' && cfg.globalChannel !== ch) return;
+
+          if (status === 0x90 && d2 > 0) {
+            const raw = d2 / 127;
+            const curved =
+              cfg.velocityCurve === 'light'
+                ? Math.pow(raw, 0.72)
+                : cfg.velocityCurve === 'heavy'
+                ? Math.pow(raw, 1.42)
+                : raw;
+            setLastMidiMonitor(`Note ${d1} Vel ${d2} · Ch ${ch}`);
+            handleNoteDown(d1, curved);
+          } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
+            handleNoteUp(d1);
+          } else if (status === 0xb0) {
+            setLastMidiMonitor(`CC #${d1} = ${d2} · Ch ${ch}`);
+            if (midiLearnRef.current) {
+              const learnId = midiLearnRef.current;
+              setMidiConfig((prev) => ({
+                ...prev,
+                ccMappings: prev.ccMappings.map((m) =>
+                  m.id === learnId ? { ...m, cc: d1 } : m
+                ),
+              }));
+              setMidiLearnTargetId(null);
+              return;
+            }
+            const norm = d2 / 127;
+            cfg.ccMappings.forEach((m) => {
+              if (m.cc === d1) handleMappedCc(m.target, norm, d2);
+            });
+          } else if (status === 0xc0 && cfg.programChangeEnabled) {
+            setLastMidiMonitor(`ProgChange #${d1 + 1} · Ch ${ch}`);
+            handleSelectProgram(d1 % programs.length);
+          } else if (status === 0xe0) {
+            const raw = ((d2 << 7) | d1) - 8192;
+            setMaster((m) => ({ ...m, pitchBend: raw / 8192 }));
+          }
+        };
+      });
+    };
+
+    navigator
+      .requestMIDIAccess()
+      .then((access) => {
+        activeAccess = access;
+        bindInputs(access);
+        access.onstatechange = () => bindInputs(access);
+      })
+      .catch(() => {
+        // ignore if MIDI permission blocked
+      });
+
+    return () => {
+      if (activeAccess) {
+        activeAccess.inputs.forEach((input) => {
+          input.onmidimessage = null;
+        });
+      }
+    };
+  }, [handleNoteDown, handleNoteUp, handleSelectProgram, programs.length, midiConfig.selectedInputId]);
+
+  // Viewport Zoom & Fit Logic (exact parity with panel.js)
+  const applyZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.max(0.05, Math.min(2.0, nextZoom));
+      setZoom(clamped);
+      const chassis = chassisRef.current;
+      const bounds = boundsRef.current;
+      const scaler = scalerRef.current;
+      if (chassis && bounds && scaler) {
+        if (focusSection === 'palco') {
+          const perspPx = Math.max(160, Math.round(1600 * clamped));
+          scaler.style.left = '50%';
+          scaler.style.transformOrigin = '0 0';
+          scaler.style.transform = `perspective(${perspPx}px) rotateX(36deg) scale(${clamped}) translateX(-50%)`;
+        } else {
+          scaler.style.left = '0px';
+          scaler.style.transformOrigin = 'top left';
+          scaler.style.transform = `scale(${clamped})`;
+        }
+        const extraH = focusSection === 'palco' ? 440 : 0;
+        bounds.style.width = `${Math.ceil(chassis.offsetWidth * clamped)}px`;
+        bounds.style.height = `${Math.ceil((chassis.offsetHeight + extraH) * clamped)}px`;
+      }
+    },
+    [focusSection]
+  );
+
+  const fitToViewport = useCallback(() => {
+    const vp = viewportRef.current;
+    const chassis = chassisRef.current;
+    if (!vp || !chassis || !chassis.offsetWidth || !chassis.offsetHeight) return;
+    const padX = focusSection === 'palco' ? 64 : 40;
+    const padY = focusSection === 'palco' ? 96 : 40;
+    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 440 : chassis.offsetHeight;
+    const scaleX = (vp.clientWidth - padX) / chassis.offsetWidth;
+    const scaleY = (vp.clientHeight - padY) / totalHeight;
+    applyZoom(Math.min(scaleX, scaleY, 1.0));
+  }, [applyZoom, focusSection]);
+
+  const focusModuleBySection = useCallback(
+    (section: Exclude<FocusSection, 'full' | 'palco'>) => {
+      const vp = viewportRef.current;
+      const chassis = chassisRef.current;
+      const bounds = boundsRef.current;
+      const ids = BAY_ID_MAP[section];
+      if (!vp || !chassis || !bounds || !ids || ids.length === 0) return;
+
+      const firstEl = document.getElementById(ids[0]);
+      const lastEl = document.getElementById(ids[ids.length - 1]);
+      if (!firstEl || !lastEl) return;
+
+      const totalWidth = lastEl.offsetLeft + lastEl.offsetWidth - firstEl.offsetLeft;
+      const boxHeight = chassis.offsetHeight || firstEl.offsetHeight;
+      if (!totalWidth || !boxHeight) return;
+
+      const fitW = (vp.clientWidth - 72) / totalWidth;
+      const fitH = (vp.clientHeight - 56) / boxHeight;
+      const targetZoom = Math.max(0.75, Math.min(fitW, fitH, 1.85));
+
+      applyZoom(targetZoom);
+
+      requestAnimationFrame(() => {
+        const maxScrollX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+        const maxScrollY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        vp.scrollTo({
+          left: maxScrollX / 2,
+          top: maxScrollY / 2,
+          behavior: 'smooth',
+        });
+      });
+    },
+    [applyZoom]
+  );
+
+  const handleFocusSection = useCallback(
+    (section: FocusSection) => {
+      lastFocusTimeRef.current = performance.now();
+      setFocusSection(section);
+      if (section === 'full' || section === 'palco') {
+        requestAnimationFrame(() => {
+          fitToViewport();
+          viewportRef.current?.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+        });
+        return;
+      }
+      focusModuleBySection(section);
+    },
+    [fitToViewport, focusModuleBySection]
+  );
+
+  const handlePanelClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest(
+          'button, .knob-body, .fader-track, .drawbar-slot, .tri, input, select, [data-panel-control]'
+        )
+      ) {
+        return;
+      }
+      const bayEl = target.closest('section.bay') as HTMLElement | null;
+      if (!bayEl) return;
+      const section = BAY_ID_TO_SECTION[bayEl.id];
+      if (!section) return;
+
+      if (focusSection !== section) {
+        handleFocusSection(section);
+      } else if (
+        target.closest('.bay-header') &&
+        performance.now() - lastFocusTimeRef.current > 350
+      ) {
+        handleFocusSection('full');
+      }
+    },
+    [focusSection, handleFocusSection]
+  );
+
+  const handlePanelDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest(
+          'button, .knob-body, .fader-track, .drawbar-slot, .tri, input, select, [data-panel-control]'
+        )
+      ) {
+        return;
+      }
+      const bayEl = target.closest('section.bay') as HTMLElement | null;
+      if (!bayEl) return;
+      const section = BAY_ID_TO_SECTION[bayEl.id];
+      if (!section) return;
+
+      if (focusSection === section && performance.now() - lastFocusTimeRef.current > 350) {
+        handleFocusSection('full');
+      } else if (focusSection !== section) {
+        handleFocusSection(section);
+      }
+    },
+    [focusSection, handleFocusSection]
+  );
+
+  useLayoutEffect(() => {
+    const handleFit = () => {
+      if (focusSection === 'full' || focusSection === 'palco') {
+        fitToViewport();
+      } else {
+        focusModuleBySection(focusSection);
+      }
+    };
+    handleFit();
+    const rafId = requestAnimationFrame(handleFit);
+    window.addEventListener('resize', handleFit);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleFit);
+    };
+  }, [fitToViewport, focusModuleBySection, focusSection, keybedVisible, keybedMode]);
+
+  const modNotchTop = 74 - master.modWheel * 62;
+
+  return (
+    <>
+      <header className="proto-toolbar">
+        <div className="proto-title">
+          <span className="proto-badge">NORD STAGE 4</span>
+          <span className="proto-sub">
+            {keybedMode === '73' ? 'COMPACT 73' : 'HA88'} · Teclado A–&apos; / Z,X / Space
+          </span>
+        </div>
+
+        <div className="proto-controls">
+          <div className="proto-group">
+            {SECTION_TABS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`tb-btn ${focusSection === id ? 'active' : ''}`}
+                onClick={() => handleFocusSection(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="proto-group">
+            <button type="button" className="tb-btn" onClick={() => handleFocusSection('full')}>
+              Fit
+            </button>
+            <button type="button" className="tb-btn" onClick={() => applyZoom(zoom - 0.12)}>
+              −
+            </button>
+            <span className="zoom-readout">{Math.round(zoom * 100)}%</span>
+            <button type="button" className="tb-btn" onClick={() => applyZoom(zoom + 0.12)}>
+              +
+            </button>
+            <button
+              type="button"
+              className={`tb-btn ${keybedMode === '73' ? 'active' : ''}`}
+              onClick={() => setKeybedMode((m) => (m === '73' ? '88' : '73'))}
+              title="Alternar entre Compact 73 e HA88"
+            >
+              {keybedMode === '73' ? '73 Keys' : '88 Keys'}
+            </button>
+            <button
+              type="button"
+              className={`tb-btn ${keybedVisible ? 'active' : ''}`}
+              onClick={() => setKeybedVisible((v) => !v)}
+            >
+              Keybed
+            </button>
+          </div>
+
+          <div className="proto-group">
+            <button
+              type="button"
+              className={`tb-btn ${audioActive ? 'audio-ready' : 'active'}`}
+              onClick={unlockAudio}
+            >
+              {audioActive ? 'Áudio On' : 'Ativar Áudio'}
+            </button>
+            <button
+              type="button"
+              className={`tb-btn ${demoPlaying ? 'active' : ''}`}
+              onClick={toggleDemo}
+            >
+              {demoPlaying ? 'Parar Demo' : 'Demo'}
+            </button>
+            <button
+              type="button"
+              className={`tb-btn ${menuOpen ? 'active' : ''}`}
+              onClick={() => setMenuOpen(true)}
+              title="Menu: Restore (.ns4b), Timbres (.npno/.nsmp4/.sf2/.sf3/.sfz), Áudio (CoreAudio/ASIO) e MIDI"
+            >
+              Menu
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main
+        className={`viewport ${focusSection !== 'full' && focusSection !== 'palco' ? 'module-focused' : ''} ${
+          focusSection === 'palco' ? 'palco-mode' : ''
+        }`}
+        ref={viewportRef}
+      >
+        <div className={`stage-bounds ${focusSection === 'palco' ? 'on-palco-stand' : ''}`} ref={boundsRef}>
+          <div className="stage-scaler" ref={scalerRef}>
+            {focusSection === 'palco' && (
+              <div className="stage-stand-structure">
+                <div className="stand-crossbar" />
+                <div className="stand-leg left" />
+                <div className="stand-leg right" />
+                <div className="stand-shadow" />
+              </div>
+            )}
+            <div
+              className={`ns4-chassis ${focusSection !== 'full' && focusSection !== 'palco' ? 'module-focused' : ''} ${
+                focusSection === 'palco' ? 'palco-chassis' : ''
+              }`}
+              ref={chassisRef}
+            >
+              {/* Continuous Full-Height Red-Stained Wood Left End Cheek */}
+              <div className="wood-cheek left" />
+
+              {/* Center Crimson Metal Chassis + Keybed */}
+              <div className="chassis-center">
+                {/* Top rear bevel with authentic rear jack silkscreen */}
+                <div className="chassis-top-lip">
+                  <div className="rear-jack-labels">
+                    <span>MONITOR IN</span>
+                    <span>HEADPHONES</span>
+                    <span>OUT 1</span>
+                    <span>OUT 2</span>
+                    <span>OUT 3</span>
+                    <span>OUT 4</span>
+                    <span>CONTROL PEDAL</span>
+                    <span>ORGAN SWELL</span>
+                    <span>SUSTAIN PEDAL</span>
+                    <span>TRIPLE PEDAL</span>
+                    <span className="gap" />
+                    <span>MIDI IN</span>
+                    <span>MIDI OUT</span>
+                    <span>ROTOR PEDAL</span>
+                    <span>USB</span>
+                    <span>FOOT SWITCH</span>
+                    <span className="gap" />
+                    <span>POWER ON/OFF</span>
+                  </div>
+                </div>
+
+                {/* Main Red Top Panel Deck */}
+                <div className="chassis-deck">
+                  {/* Left Pitch Stick, Mod Wheel & Nord Stage 4 Logo */}
+                  <section className="zone-pitch-mod">
+                    <div
+                      className="pitch-stick-well"
+                      title="Arraste esq/dir para Pitch Bend"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        pitchDragRef.current = { active: true, startX: e.clientX };
+                      }}
+                      onPointerMove={(e) => {
+                        if (!pitchDragRef.current.active) return;
+                        const dx = Math.max(-12, Math.min(12, e.clientX - pitchDragRef.current.startX));
+                        setMaster((m) => ({ ...m, pitchBend: dx / 12 }));
+                      }}
+                      onPointerUp={() => {
+                        pitchDragRef.current.active = false;
+                        setMaster((m) => ({ ...m, pitchBend: 0 }));
+                      }}
+                    >
+                      <div
+                        className="pitch-stick-wood"
+                        style={{ transform: `translateX(${master.pitchBend * 12}px)` }}
+                      />
+                    </div>
+
+                    <div
+                      className="mod-wheel-well"
+                      title={`Mod Wheel: ${Math.round(master.modWheel * 127)}`}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        modDragRef.current = { active: true, startY: e.clientY };
+                      }}
+                      onPointerMove={(e) => {
+                        if (!modDragRef.current.active) return;
+                        const dy = (modDragRef.current.startY - e.clientY) / 90;
+                        modDragRef.current.startY = e.clientY;
+                        setMaster((m) => ({
+                          ...m,
+                          modWheel: Math.max(0, Math.min(1, m.modWheel + dy)),
+                        }));
+                      }}
+                      onPointerUp={() => {
+                        modDragRef.current.active = false;
+                      }}
+                    >
+                      <div
+                        className="mod-wheel-drum"
+                        style={
+                          {
+                            '--mod-notch-top': `${modNotchTop}%`,
+                          } as React.CSSProperties
+                        }
+                      />
+                    </div>
+
+                    <div className="deck-brand-lockup">
+                      <div className="nord-wordmark">
+                        <span className="nord-n">nord</span>{' '}
+                        <span className="nord-stage">stage 4</span>
+                      </div>
+                      <div className="nord-sub">
+                        {keybedMode === '73' ? 'COMPACT 73' : 'HA88'}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 6 Horizontal Panel Bays */}
+                  <div
+                    className="panel-bays"
+                    data-focus-section={focusSection}
+                    onClick={handlePanelClick}
+                    onDoubleClick={handlePanelDoubleClick}
+                  >
+                    <BayMaster
+                      master={master}
+                      organ={organ}
+                      fxFocus={fxFocus}
+                      onChangeMaster={(patch) => setMaster((m) => ({ ...m, ...patch }))}
+                      onChangeOrgan={(patch) => setOrgan((o) => ({ ...o, ...patch }))}
+                      onSelectFxFocus={setFxFocus}
+                    />
+
+                    <BayOrgan
+                      organ={organ}
+                      fxFocus={fxFocus === 'organ'}
+                      zoneShift={zoneShifts.org}
+                      onChange={(patch) => setOrgan((o) => ({ ...o, ...patch }))}
+                      onZoneShift={(dir) =>
+                        setZoneShifts((z) => ({
+                          ...z,
+                          org: Math.max(-2, Math.min(2, z.org + dir)),
+                        }))
+                      }
+                      onSolo={() => handleSolo('organ')}
+                    />
+
+                    <BayPiano
+                      piano={piano}
+                      importedPianos={importedPianos}
+                      presetLibTarget={presetLibTarget}
+                      fxFocus={fxFocus === 'piano'}
+                      sustain={master.sustain}
+                      zoneShift={zoneShifts.pno}
+                      onChange={(patch) => setPiano((p) => ({ ...p, ...patch }))}
+                      onStepModelDial={handleStepModelDial}
+                      onZoneShift={(dir) =>
+                        setZoneShifts((z) => ({
+                          ...z,
+                          pno: Math.max(-2, Math.min(2, z.pno + dir)),
+                        }))
+                      }
+                      onSolo={() => handleSolo('piano')}
+                    />
+
+                    <BayProgram
+                      programs={programs}
+                      activeIndex={activeProgIdx}
+                      bankLabel={BANKS[bankIdx]}
+                      master={master}
+                      organEnabled={organ.enabled}
+                      pianoEnabled={piano.enabled}
+                      synthEnabled={synth.enabled}
+                      organLabel={`1:02 ${organ.model} ${organ.drawbars.slice(0, 3).join('')}`}
+                      pianoLabel={piano.modelName}
+                      synthLabel={(() => {
+                        const activeParts: string[] = [];
+                        (['A', 'B', 'C'] as SynthLayerId[]).forEach((id) => {
+                          const on =
+                            id === 'A' ? synth.layerA : id === 'B' ? synth.layerB : synth.layerC;
+                          if (!on) return;
+                          const cfg = resolveSynthLayer(synth, id);
+                          if (cfg.presetName) activeParts.push(`${id}:${cfg.presetName}`);
+                        });
+                        if (activeParts.length > 0) return activeParts.join(' · ');
+                        return synth.presetName;
+                      })()}
+                      presetLibTarget={presetLibTarget}
+                      morph={morph}
+                      liveMode={liveMode}
+                      scene2={scene2}
+                      progView={progView}
+                      soloActive={Boolean(soloBackup)}
+                      hasCopiedSection={
+                        Boolean(copiedSection && copiedSection.kind === (presetLibTarget ?? fxFocus))
+                      }
+                      fxSummary={`FX:${effects.enabled ? 'ON' : 'OFF'} DLY:${
+                        effects.delay.enabled ? 'ON' : 'OFF'
+                      } REV:${effects.reverb.type}`}
+                      onSelectPresetLibTarget={handleSelectPresetLibTarget}
+                      onStepProgramDial={handleStepProgramDial}
+                      onSelectProgram={handleSelectProgram}
+                      onStepBank={(dir) =>
+                        setBankIdx((i) => (i + dir + BANKS.length) % BANKS.length)
+                      }
+                      onChangeMaster={(patch) => setMaster((m) => ({ ...m, ...patch }))}
+                      onChangeMorph={(patch) => setMorph((prev) => ({ ...prev, ...patch }))}
+                      onClearMorph={() => setMorph({ wheel: false, at: false, ped: false })}
+                      onToggleLiveMode={() => setLiveMode((v) => !v)}
+                      onToggleScene2={handleToggleScene2}
+                      onToggleProgView={() => setProgView((v) => !v)}
+                      onToggleSolo={handleToggleProgramSolo}
+                      onInitActiveSection={handleInitActiveSection}
+                      onCopyOrPasteSection={handleCopyOrPasteSection}
+                      onShiftExit={handleShiftExit}
+                      onTapTempo={handleTapTempo}
+                      onPanic={handlePanic}
+                      onStoreProgram={handleStoreProgram}
+                    />
+
+                    <BaySynth
+                      synth={synth}
+                      importedSynthPresets={importedSynthPresets}
+                      channelTimbres={synthChannelTimbres}
+                      fxFocus={fxFocus === 'synth'}
+                      sustain={master.sustain}
+                      zoneShift={zoneShifts.syn}
+                      onChange={(patch) => setSynth((s) => patchSynthState(s, patch))}
+                      onSelectLayer={(layer) => setSynth((s) => switchSynthActiveLayer(s, layer))}
+                      onZoneShift={(dir) =>
+                        setZoneShifts((z) => ({
+                          ...z,
+                          syn: Math.max(-2, Math.min(2, z.syn + dir)),
+                        }))
+                      }
+                      onSolo={() => handleSolo('synth')}
+                    />
+
+                    <BayEffects
+                      effects={effects}
+                      fxFocus={fxFocus}
+                      onChange={(patch) => setEffects((fx) => ({ ...fx, ...patch }))}
+                      onSelectFxFocus={setFxFocus}
+                    />
+                  </div>
+
+                  {/* Right Chassis Stamp */}
+                  <section className="zone-brand">
+                    <div className="sweden-stamp">HANDMADE IN SWEDEN BY CLAVIA DMI AB</div>
+                  </section>
+                </div>
+
+                {/* Front Red Lip with Split-Point LEDs */}
+                <div className="chassis-front-lip">
+                  {SPLIT_LED_POSITIONS.map((leftPos, idx) => (
+                    <div
+                      key={leftPos}
+                      className={`split-led ${idx < master.splitCount ? '' : 'off'}`}
+                      style={{ left: leftPos }}
+                      title={`Split Point ${idx + 1}`}
+                    />
+                  ))}
+                </div>
+
+                {/* Playable 73 / 88 Keybed */}
+                <Keybed
+                  mode={keybedMode}
+                  visible={keybedVisible && focusSection === 'full'}
+                  activeNotes={activeNotes}
+                  onNoteDown={handleNoteDown}
+                  onNoteUp={handleNoteUp}
+                />
+              </div>
+
+              {/* Continuous Full-Height Red-Stained Wood Right End Cheek */}
+              <div className="wood-cheek right" />
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <MenuModal
+        open={menuOpen}
+        onClose={() => {
+          setMidiLearnTargetId(null);
+          setMenuOpen(false);
+        }}
+        audioConfig={audioConfig}
+        onChangeAudioConfig={setAudioConfig}
+        midiConfig={midiConfig}
+        onChangeMidiConfig={setMidiConfig}
+        midiLearnTargetId={midiLearnTargetId}
+        onStartMidiLearn={setMidiLearnTargetId}
+        lastMidiMonitor={lastMidiMonitor}
+        restoreArchive={restoreArchive}
+        activeSynthLayer={synth.activeLayer ?? 'A'}
+        synthChannelTimbres={synthChannelTimbres}
+        onRemoveSynthChannelTimbre={(layer, name) => {
+          setSynthChannelTimbres((prev) => ({
+            ...prev,
+            [layer]: prev[layer].filter((item) => item !== name),
+          }));
+        }}
+        onClearSynthChannelTimbres={(layer) => {
+          setSynthChannelTimbres((prev) => ({
+            ...prev,
+            [layer]: [],
+          }));
+        }}
+        onSetRestoreArchive={handleSetRestoreArchive}
+        onApplyRestoreEntry={(entry: RestoreEntry, synthLayer?: SynthLayerId) => {
+          if (entry.targetSection === 'piano') {
+            setPiano((p) => ({
+              ...p,
+              enabled: true,
+              layerA: true,
+              category: inferPianoCategory(`${entry.archivePath} ${entry.name}`),
+              modelName: entry.name,
+            }));
+          } else if (entry.targetSection === 'synth') {
+            const targetCh = synthLayer ?? synth.activeLayer ?? 'A';
+            setSynthChannelTimbres((prev) => ({
+              ...prev,
+              [targetCh]: prev[targetCh].includes(entry.name)
+                ? prev[targetCh]
+                : [...prev[targetCh], entry.name],
+            }));
+            setSynth((s) => applyTimbreToSynthLayer(s, targetCh, entry.name));
+          } else if (entry.targetSection === 'organ') {
+            setOrgan((o) => ({ ...o, enabled: true, layerA: true }));
+          } else if (entry.targetSection === 'program') {
+            setPrograms((prev) =>
+              prev.map((prog, idx) =>
+                idx === activeProgIdx ? { ...prog, name: entry.name } : prog
+              )
+            );
+          }
+        }}
+        onPanic={handlePanic}
+      />
+    </>
+  );
+}

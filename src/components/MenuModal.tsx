@@ -1,0 +1,931 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AudioBackend,
+  LiveAudioConfig,
+  LiveMidiConfig,
+  MidiControllerMapping,
+  RestoreArchiveData,
+  RestoreEntry,
+  SynthLayerId,
+} from '../types/nord';
+import {
+  fetchAudioDevices,
+  fetchMidiPorts,
+  isTauriRuntime,
+  NativeAudioDeviceInfo,
+  NativeMidiPortInfo,
+} from '../audio/nativeBridge';
+import {
+  buildRestoreArchiveBlob,
+  createEmptyRestoreArchive,
+  inspectSingleTimbreFile,
+  parseRestoreArchive,
+} from '../utils/restoreArchive';
+
+type MenuTab = 'restore' | 'audio' | 'midi';
+type EntryFilter = 'all' | 'program' | 'piano' | 'synth' | 'added';
+
+interface MenuModalProps {
+  open: boolean;
+  onClose: () => void;
+  audioConfig: LiveAudioConfig;
+  onChangeAudioConfig: (next: LiveAudioConfig) => void;
+  midiConfig: LiveMidiConfig;
+  onChangeMidiConfig: (next: LiveMidiConfig) => void;
+  midiLearnTargetId: string | null;
+  onStartMidiLearn: (mappingId: string | null) => void;
+  lastMidiMonitor: string;
+  restoreArchive: RestoreArchiveData | null;
+  activeSynthLayer: SynthLayerId;
+  synthChannelTimbres: Record<SynthLayerId, string[]>;
+  onRemoveSynthChannelTimbre: (layer: SynthLayerId, name: string) => void;
+  onClearSynthChannelTimbres: (layer: SynthLayerId) => void;
+  onSetRestoreArchive: (archive: RestoreArchiveData | null) => void;
+  onApplyRestoreEntry: (entry: RestoreEntry, synthLayer?: SynthLayerId) => void;
+  onPanic: () => void;
+}
+
+const BACKENDS: Array<{ id: AudioBackend; label: string }> = [
+  { id: 'CoreAudio', label: 'CoreAudio (macOS)' },
+  { id: 'ASIO', label: 'ASIO (Windows)' },
+  { id: 'WASAPI', label: 'WASAPI (Windows)' },
+  { id: 'Sistema', label: 'Padrão do Sistema' },
+];
+
+const SAMPLE_RATES: Array<LiveAudioConfig['sampleRate']> = [44100, 48000, 88200, 96000];
+const BUFFER_SIZES: Array<LiveAudioConfig['bufferSize']> = [64, 128, 256, 512, 1024];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const MenuModal: React.FC<MenuModalProps> = ({
+  open,
+  onClose,
+  audioConfig,
+  onChangeAudioConfig,
+  midiConfig,
+  onChangeMidiConfig,
+  midiLearnTargetId,
+  onStartMidiLearn,
+  lastMidiMonitor,
+  restoreArchive,
+  activeSynthLayer,
+  synthChannelTimbres,
+  onRemoveSynthChannelTimbre,
+  onClearSynthChannelTimbres,
+  onSetRestoreArchive,
+  onApplyRestoreEntry,
+  onPanic,
+}) => {
+  const [tab, setTab] = useState<MenuTab>('restore');
+  const [filter, setFilter] = useState<EntryFilter>('all');
+  const [search, setSearch] = useState('');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [audioDevices, setAudioDevices] = useState<NativeAudioDeviceInfo[]>([]);
+  const [midiPorts, setMidiPorts] = useState<NativeMidiPortInfo[]>([]);
+  const [preferredFolder, setPreferredFolder] = useState<'Piano' | 'Sample' | 'Program'>('Piano');
+  const [targetSynthCh, setTargetSynthCh] = useState<SynthLayerId>(activeSynthLayer);
+
+  useEffect(() => {
+    setTargetSynthCh(activeSynthLayer);
+  }, [activeSynthLayer]);
+
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+  const timbreInputRef = useRef<HTMLInputElement>(null);
+
+  const refreshDevices = async () => {
+    const [devs, ports] = await Promise.all([
+      fetchAudioDevices(audioConfig.backend),
+      fetchMidiPorts(),
+    ]);
+    setAudioDevices(devs);
+    setMidiPorts(ports);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    refreshDevices();
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, audioConfig.backend]);
+
+  const filteredEntries = useMemo(() => {
+    if (!restoreArchive) return [];
+    const q = search.trim().toLowerCase();
+    return restoreArchive.entries.filter((e) => {
+      if (e.archivePath.toLowerCase() === 'meta.xml') return false;
+      if (filter === 'added' && !e.isAdded) return false;
+      if (filter === 'program' && e.targetSection !== 'program') return false;
+      if (filter === 'piano' && e.targetSection !== 'piano') return false;
+      if (filter === 'synth' && e.targetSection !== 'synth') return false;
+      if (
+        q &&
+        !e.name.toLowerCase().includes(q) &&
+        !e.archivePath.toLowerCase().includes(q) &&
+        !e.format.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [restoreArchive, filter, search]);
+
+  if (!open) return null;
+
+  const latencyMs = ((audioConfig.bufferSize / audioConfig.sampleRate) * 1000).toFixed(1);
+  const tauriActive = isTauriRuntime();
+
+  const handleImportRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setStatusMsg(`Lendo ${file.name}...`);
+      const buf = await file.arrayBuffer();
+      const parsed = parseRestoreArchive(file.name, buf);
+      onSetRestoreArchive(parsed);
+      setStatusMsg(
+        `Restore "${file.name}" carregado (${parsed.entries.length} entradas encontradas).`
+      );
+    } catch (err) {
+      setStatusMsg(
+        err instanceof Error ? err.message : 'Não foi possível ler o arquivo de Restore.'
+      );
+    }
+  };
+
+  const handleImportSingleTimbres = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const baseArchive = restoreArchive ?? createEmptyRestoreArchive();
+    const added: RestoreEntry[] = [];
+    for (const f of files) {
+      const buf = await f.arrayBuffer();
+      added.push(inspectSingleTimbreFile(f.name, buf, preferredFolder));
+    }
+
+    const updated: RestoreArchiveData = {
+      ...baseArchive,
+      entries: [...added, ...baseArchive.entries],
+      totalBytes:
+        baseArchive.totalBytes + added.reduce((sum, item) => sum + item.sizeBytes, 0),
+    };
+    onSetRestoreArchive(updated);
+    setFilter('added');
+    setStatusMsg(
+      `${added.length} timbre(s) agregado(s) ao Restore. Clique em "Criar Novo Restore (.ns4b)" para salvar.`
+    );
+  };
+
+  const handleRemoveEntry = (id: string) => {
+    if (!restoreArchive) return;
+    const nextEntries = restoreArchive.entries.filter((item) => item.id !== id);
+    onSetRestoreArchive({
+      ...restoreArchive,
+      entries: nextEntries,
+    });
+  };
+
+  const handleExportRestore = () => {
+    const target = restoreArchive ?? createEmptyRestoreArchive();
+    const blob = buildRestoreArchiveBlob(target);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const baseName = target.fileName.replace(/\.[^.]+$/, '');
+    a.href = url;
+    a.download = `${baseName}_custom.ns4b`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setStatusMsg(`Novo Restore "${baseName}_custom.ns4b" gerado com sucesso.`);
+  };
+
+  const updateMappingCc = (id: string, cc: number) => {
+    const clamped = Math.max(0, Math.min(127, Math.round(cc)));
+    const next: MidiControllerMapping[] = midiConfig.ccMappings.map((m) =>
+      m.id === id ? { ...m, cc: clamped } : m
+    );
+    onChangeMidiConfig({ ...midiConfig, ccMappings: next });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-[920px] flex-col overflow-hidden rounded-md border border-[#3a3f4a] bg-[#16181d] text-[#eceff4] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#2b303a] bg-[#111317] px-4 py-3">
+          <div className="flex items-center gap-3">
+            <span className="rounded bg-[#b1121a] px-2 py-0.5 text-[11px] font-extrabold tracking-wider text-white">
+              MENU
+            </span>
+            <div>
+              <h2 className="text-sm font-bold tracking-wide text-white">
+                CENTRAL DE PALCO · RESTORE, ÁUDIO & MIDI
+              </h2>
+              <p className="text-[11px] text-[#929aa6]">
+                {tauriActive
+                  ? 'Motor Nativo Ativo (nd-matrix-1 · cpal / midir)'
+                  : 'Arquitetura Nativa Mac (CoreAudio) & Windows (ASIO/WASAPI) · Prévia Web'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onPanic}
+              className="rounded border border-[#5f1d22] bg-[#361418] px-2.5 py-1 text-[11px] font-semibold text-[#ff9aa2] hover:bg-[#4d1a20]"
+            >
+              Panic (All Notes Off)
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-[#353b46] bg-[#22262e] px-2.5 py-1 text-xs font-semibold text-[#d5dae2] hover:bg-[#2e343f]"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-1 border-b border-[#2b303a] bg-[#1a1d23] px-4 pt-2">
+          {(
+            [
+              ['restore', 'Restore & Timbres'],
+              ['audio', 'Áudio & CoreAudio / ASIO'],
+              ['midi', 'MIDI & Controladores'],
+            ] as Array<[MenuTab, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`rounded-t border-b-2 px-3.5 py-2 text-xs font-semibold transition-colors ${
+                tab === id
+                  ? 'border-[#d31a24] bg-[#232730] text-white'
+                  : 'border-transparent text-[#8f98a6] hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {statusMsg && (
+            <div className="mb-3 flex items-center justify-between rounded border border-[#334155] bg-[#1e2633] px-3 py-2 text-xs text-[#cde2ff]">
+              <span>{statusMsg}</span>
+              <button
+                type="button"
+                onClick={() => setStatusMsg(null)}
+                className="ml-3 text-[11px] text-[#8aa4c8] hover:text-white"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
+          {/* TAB 1: RESTORE & TIMBRES */}
+          {tab === 'restore' && (
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 gap-2.5 rounded border border-[#2d323d] bg-[#1d2027] p-3 md:grid-cols-3">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
+                    1. Arquivo Restore Nord
+                  </span>
+                  <input
+                    ref={restoreInputRef}
+                    type="file"
+                    accept=".ns4b,.ns4,.ns4pbundle,.zip"
+                    onChange={handleImportRestore}
+                    className="hidden"
+                  />
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="flex-1 rounded border border-[#b82028] bg-[#8f141b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ad1922]"
+                    >
+                      Importar Restore (.ns4 / .ns4b)
+                    </button>
+                    {!restoreArchive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetRestoreArchive(createEmptyRestoreArchive());
+                          setStatusMsg('Novo pacote de Restore em branco criado.');
+                        }}
+                        className="rounded border border-[#3b424f] bg-[#262b34] px-2.5 py-1.5 text-xs font-semibold text-[#d3d9e3] hover:bg-[#313844]"
+                      >
+                        Novo
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
+                    2. Agregar Timbres Avulsos
+                  </span>
+                  <input
+                    ref={timbreInputRef}
+                    type="file"
+                    multiple
+                    accept=".npno,.nsmp4,.nsmp3,.sf2,.sf3,.sfz,.ns4p,.ns4y,.ns4n,.ns4o"
+                    onChange={handleImportSingleTimbres}
+                    className="hidden"
+                  />
+                  <div className="flex gap-1.5">
+                    <select
+                      value={preferredFolder}
+                      onChange={(e) =>
+                        setPreferredFolder(e.target.value as 'Piano' | 'Sample' | 'Program')
+                      }
+                      className="rounded border border-[#3a404c] bg-[#14171c] px-2 py-1.5 text-xs text-white"
+                      title="Pasta destino no Restore"
+                    >
+                      <option value="Piano">Piano/</option>
+                      <option value="Sample">Sample/</option>
+                      <option value="Program">Program/</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => timbreInputRef.current?.click()}
+                      className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
+                    >
+                      + Importar (.npno/.nsmp4/.sf2/.sf3/.sfz)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
+                    3. Gerar Novo Restore
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleExportRestore}
+                    className="rounded border border-[#2d7045] bg-[#1c5230] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
+                  >
+                    Criar Novo Restore (.ns4b)
+                  </button>
+                </div>
+              </div>
+
+              {/* Archive Summary + Filter */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#2b303a] bg-[#14161b] px-3 py-2">
+                <div className="text-xs text-[#aeb6c2]">
+                  {restoreArchive ? (
+                    <>
+                      <strong className="text-white">{restoreArchive.fileName}</strong> ·{' '}
+                      {restoreArchive.entries.length} arquivos ·{' '}
+                      {formatBytes(restoreArchive.totalBytes)}
+                    </>
+                  ) : (
+                    'Nenhum arquivo Restore carregado. Importe um .ns4/.ns4b ou timbres avulsos acima.'
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      ['all', 'Todos'],
+                      ['program', 'Programs'],
+                      ['piano', 'Pianos'],
+                      ['synth', 'Samples/Synth'],
+                      ['added', 'Agregados'],
+                    ] as Array<[EntryFilter, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilter(id)}
+                      className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                        filter === id
+                          ? 'bg-[#b1121a] text-white'
+                          : 'bg-[#22262f] text-[#9ea6b2] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Buscar timbre..."
+                    className="ml-1 w-36 rounded border border-[#363c48] bg-[#191c22] px-2 py-1 text-xs text-white placeholder-[#68707d] focus:border-[#b1121a] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Synth A / B / C Channel Banks Strip */}
+              {(synthChannelTimbres.A.length > 0 ||
+                synthChannelTimbres.B.length > 0 ||
+                synthChannelTimbres.C.length > 0) && (
+                <div className="grid grid-cols-1 gap-2 rounded border border-[#2b303a] bg-[#161920] p-2.5 md:grid-cols-3">
+                  {(['A', 'B', 'C'] as SynthLayerId[]).map((ch) => {
+                    const list = synthChannelTimbres[ch];
+                    return (
+                      <div
+                        key={ch}
+                        className="flex flex-col gap-1 rounded border border-[#2a303b] bg-[#12141a] p-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-[#ffd166]">
+                            Synth Canal {ch} ({list.length})
+                          </span>
+                          {list.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onClearSynthChannelTimbres(ch)}
+                              className="text-[10px] text-[#f49a9f] hover:underline"
+                            >
+                              Limpar
+                            </button>
+                          )}
+                        </div>
+                        {list.length === 0 ? (
+                          <span className="text-[10px] text-[#6d7685]">
+                            Clique em &quot;{ch}&quot; nos timbres abaixo para adicionar
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {list.map((tName, idx) => (
+                              <span
+                                key={`${ch}-${tName}`}
+                                className="inline-flex items-center gap-1 rounded border border-[#363d4a] bg-[#1e232c] px-1.5 py-0.5 text-[10px] text-[#dce2ec]"
+                              >
+                                <span className="text-[#8a94a3]">{idx + 1}.</span>
+                                <span className="max-w-[110px] truncate">{tName}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => onRemoveSynthChannelTimbre(ch, tName)}
+                                  className="ml-0.5 text-[#f49a9f] hover:text-white"
+                                  title={`Remover ${tName} do Canal ${ch}`}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Entries List */}
+              <div className="max-h-[310px] overflow-y-auto rounded border border-[#2b303a] bg-[#121418]">
+                {filteredEntries.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#798290]">
+                    {restoreArchive
+                      ? 'Nenhum item encontrado com esse filtro.'
+                      : 'Suporte a leitura/escrita .ns4b (PKZIP ZIP_STORED + CBIN), leitura nativa .npno/.nsmp4/.sfz (nd-matrix-1) e SoundFonts .sf2/.sf3.'}
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-[#191c22] text-[10px] uppercase tracking-wider text-[#8891a0]">
+                      <tr>
+                        <th className="px-3 py-2">Formato</th>
+                        <th className="px-3 py-2">Nome do Timbre</th>
+                        <th className="px-3 py-2">Caminho no Restore</th>
+                        <th className="px-3 py-2">Tamanho</th>
+                        <th className="px-3 py-2 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#232730]">
+                      {filteredEntries.slice(0, 250).map((entry) => (
+                        <tr key={entry.id} className="hover:bg-[#1b1f27]">
+                          <td className="px-3 py-1.5">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                entry.isAdded
+                                  ? 'bg-[#1f4d31] text-[#8ef0b0]'
+                                  : 'bg-[#282e39] text-[#cbd5e1]'
+                              }`}
+                            >
+                              {entry.format}
+                            </span>
+                          </td>
+                          <td className="px-3 py-1.5 font-medium text-white">
+                            {entry.name}
+                            {entry.bank && (
+                              <span className="ml-2 text-[10px] text-[#9aa3b2]">
+                                ({entry.bank})
+                              </span>
+                            )}
+                            {entry.zonesCount !== undefined && (
+                              <span className="ml-2 text-[10px] text-[#85b8ff]">
+                                {entry.zonesCount} regiões
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5 font-mono text-[11px] text-[#8d95a3]">
+                            {entry.archivePath}
+                          </td>
+                          <td className="px-3 py-1.5 text-[#9aa3b2]">
+                            {formatBytes(entry.sizeBytes)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <div className="flex justify-end gap-1.5">
+                              {entry.targetSection === 'synth' && (
+                                <div className="flex items-center gap-0.5">
+                                  {(['A', 'B', 'C'] as SynthLayerId[]).map((ch) => {
+                                    const inChannel = synthChannelTimbres[ch].includes(entry.name);
+                                    return (
+                                      <button
+                                        key={ch}
+                                        type="button"
+                                        onClick={() => {
+                                          setTargetSynthCh(ch);
+                                          onApplyRestoreEntry(entry, ch);
+                                          setStatusMsg(
+                                            `Timbre "${entry.name}" adicionado e carregado no Canal ${ch} do Synth.`
+                                          );
+                                        }}
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                          inChannel
+                                            ? 'border-[#2d7045] bg-[#1c5230] text-[#9ff5bd]'
+                                            : targetSynthCh === ch
+                                            ? 'border-[#b1121a] bg-[#8f141b] text-white'
+                                            : 'border-[#3d4554] bg-[#20242d] text-[#c7d0dc] hover:bg-[#323946]'
+                                        }`}
+                                        title={
+                                          inChannel
+                                            ? `Já no banco do Canal ${ch} (clique para ativar)`
+                                            : `Adicionar e carregar no Canal ${ch} do Synth`
+                                        }
+                                      >
+                                        {ch}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {entry.targetSection !== 'other' && entry.targetSection !== 'synth' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onApplyRestoreEntry(entry);
+                                    setStatusMsg(
+                                      `Timbre "${entry.name}" enviado para a seção ${entry.targetSection.toUpperCase()}.`
+                                    );
+                                  }}
+                                  className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#323946]"
+                                >
+                                  Carregar
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveEntry(entry.id)}
+                                className="rounded border border-[#522428] bg-[#2e1619] px-2 py-0.5 text-[11px] text-[#f49a9f] hover:bg-[#472025]"
+                              >
+                                Remover
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: AUDIO & LIVE STAGE */}
+          {tab === 'audio' && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="flex flex-col gap-3 rounded border border-[#2d323d] bg-[#1b1e25] p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-white">
+                    Driver & Interface de Áudio
+                  </span>
+                  <button
+                    type="button"
+                    onClick={refreshDevices}
+                    className="rounded border border-[#3a404c] bg-[#242832] px-2 py-0.5 text-[11px] text-[#cfd5df] hover:bg-[#2f3542]"
+                  >
+                    Atualizar Dispositivos
+                  </button>
+                </div>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[#9ea6b2]">Backend Nativo (Desktop)</span>
+                  <select
+                    value={audioConfig.backend}
+                    onChange={(e) =>
+                      onChangeAudioConfig({
+                        ...audioConfig,
+                        backend: e.target.value as AudioBackend,
+                      })
+                    }
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                  >
+                    {BACKENDS.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[#9ea6b2]">Dispositivo de Saída</span>
+                  <select
+                    value={audioConfig.deviceId}
+                    onChange={(e) =>
+                      onChangeAudioConfig({ ...audioConfig, deviceId: e.target.value })
+                    }
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                  >
+                    {audioDevices.map((dev) => (
+                      <option key={dev.id} value={dev.id}>
+                        {dev.name} {dev.isDefault ? '(Padrão)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[#9ea6b2]">Sample Rate</span>
+                    <select
+                      value={audioConfig.sampleRate}
+                      onChange={(e) =>
+                        onChangeAudioConfig({
+                          ...audioConfig,
+                          sampleRate: Number(e.target.value) as LiveAudioConfig['sampleRate'],
+                        })
+                      }
+                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                    >
+                      {SAMPLE_RATES.map((sr) => (
+                        <option key={sr} value={sr}>
+                          {sr} Hz
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[#9ea6b2]">Buffer Size</span>
+                    <select
+                      value={audioConfig.bufferSize}
+                      onChange={(e) =>
+                        onChangeAudioConfig({
+                          ...audioConfig,
+                          bufferSize: Number(e.target.value) as LiveAudioConfig['bufferSize'],
+                        })
+                      }
+                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                    >
+                      {BUFFER_SIZES.map((bs) => (
+                        <option key={bs} value={bs}>
+                          {bs} samples
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between gap-3 rounded border border-[#2d323d] bg-[#1b1e25] p-3.5">
+                <div className="flex flex-col gap-3">
+                  <span className="text-xs font-bold uppercase tracking-wider text-white">
+                    Parâmetros de Palco & Latência
+                  </span>
+
+                  <div className="rounded border border-[#2f3644] bg-[#13161b] p-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#9ea6b2]">Latência Estimada do Buffer:</span>
+                      <span className="font-mono font-bold text-[#7df5a8]">
+                        {latencyMs} ms ({audioConfig.bufferSize} @ {audioConfig.sampleRate / 1000} kHz)
+                      </span>
+                    </div>
+                  </div>
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#9ea6b2]">Ganho de Saída (Master Trim)</span>
+                      <span className="font-mono text-white">
+                        {Math.round(audioConfig.outputGain * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={audioConfig.outputGain}
+                      onChange={(e) =>
+                        onChangeAudioConfig({
+                          ...audioConfig,
+                          outputGain: Number(e.target.value),
+                        })
+                      }
+                      className="accent-[#b1121a]"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded border border-[#2c313c] bg-[#15181e] px-3 py-2 text-xs">
+                    <span>Soma Mono (Saída PA Mono)</span>
+                    <input
+                      type="checkbox"
+                      checked={audioConfig.monoSum}
+                      onChange={(e) =>
+                        onChangeAudioConfig({ ...audioConfig, monoSum: e.target.checked })
+                      }
+                      className="accent-[#b1121a]"
+                    />
+                  </label>
+                </div>
+
+                <div className="rounded border border-[#2c3442] bg-[#13171e] p-2.5 text-[11px] text-[#98a6b9]">
+                  Para gerar os executáveis nativos offline com CoreAudio (macOS) e ASIO/WASAPI (Windows) usando o motor Rust do <strong>ymatrix1/nd-matrix-1</strong>, consulte <code>NATIVE_BUILD.md</code> na raiz do projeto.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: MIDI & CONTROLLERS */}
+          {tab === 'midi' && (
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 gap-3 rounded border border-[#2d323d] bg-[#1b1e25] p-3 md:grid-cols-4">
+                <label className="flex flex-col gap-1 text-xs md:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#9ea6b2]">Controlador / Porta MIDI</span>
+                    <button
+                      type="button"
+                      onClick={refreshDevices}
+                      className="text-[11px] text-[#8ab4f8] hover:underline"
+                    >
+                      Reescanear MIDI
+                    </button>
+                  </div>
+                  <select
+                    value={midiConfig.selectedInputId}
+                    onChange={(e) =>
+                      onChangeMidiConfig({ ...midiConfig, selectedInputId: e.target.value })
+                    }
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                  >
+                    <option value="all">Todas as Entradas MIDI Conectadas</option>
+                    {midiPorts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[#9ea6b2]">Canal Global</span>
+                  <select
+                    value={String(midiConfig.globalChannel)}
+                    onChange={(e) =>
+                      onChangeMidiConfig({
+                        ...midiConfig,
+                        globalChannel:
+                          e.target.value === 'omni' ? 'omni' : Number(e.target.value),
+                      })
+                    }
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                  >
+                    <option value="omni">OMNI (1–16)</option>
+                    {Array.from({ length: 16 }, (_, i) => i + 1).map((ch) => (
+                      <option key={ch} value={ch}>
+                        Canal {ch}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[#9ea6b2]">Curva de Velocidade</span>
+                  <select
+                    value={midiConfig.velocityCurve}
+                    onChange={(e) =>
+                      onChangeMidiConfig({
+                        ...midiConfig,
+                        velocityCurve: e.target.value as LiveMidiConfig['velocityCurve'],
+                      })
+                    }
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                  >
+                    <option value="light">Light (Leve)</option>
+                    <option value="medium">Medium (Padrão)</option>
+                    <option value="heavy">Heavy (Pesada)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#2b303a] bg-[#14161b] px-3 py-2 text-xs">
+                <div className="flex items-center gap-4">
+                  <label className="flex items-center gap-2">
+                    <span className="text-[#9ea6b2]">Pedal Sustain:</span>
+                    <select
+                      value={midiConfig.sustainPolarity}
+                      onChange={(e) =>
+                        onChangeMidiConfig({
+                          ...midiConfig,
+                          sustainPolarity: e.target.value as 'normal' | 'inverted',
+                        })
+                      }
+                      className="rounded border border-[#383e4a] bg-[#121418] px-2 py-1 text-white"
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="inverted">Invertida</option>
+                    </select>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={midiConfig.programChangeEnabled}
+                      onChange={(e) =>
+                        onChangeMidiConfig({
+                          ...midiConfig,
+                          programChangeEnabled: e.target.checked,
+                        })
+                      }
+                      className="accent-[#b1121a]"
+                    />
+                    <span>Receber Program Change</span>
+                  </label>
+                </div>
+                <div className="font-mono text-[11px] text-[#7df5a8]">
+                  Monitor MIDI: {lastMidiMonitor}
+                </div>
+              </div>
+
+              {/* CC Mapping Table + MIDI Learn */}
+              <div className="max-h-[260px] overflow-y-auto rounded border border-[#2b303a] bg-[#121418]">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-[#191c22] text-[10px] uppercase tracking-wider text-[#8891a0]">
+                    <tr>
+                      <th className="px-3 py-2">Parâmetro do Painel</th>
+                      <th className="px-3 py-2">CC # (Nord Stage 4)</th>
+                      <th className="px-3 py-2 text-right">Mapeamento</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#232730]">
+                    {midiConfig.ccMappings.map((m) => {
+                      const learning = midiLearnTargetId === m.id;
+                      return (
+                        <tr key={m.id} className="hover:bg-[#1b1f27]">
+                          <td className="px-3 py-1.5 font-medium text-white">{m.label}</td>
+                          <td className="px-3 py-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={127}
+                              value={m.cc}
+                              onChange={(e) => updateMappingCc(m.id, Number(e.target.value))}
+                              className="w-16 rounded border border-[#363c48] bg-[#191c22] px-2 py-0.5 font-mono text-xs text-white"
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onStartMidiLearn(learning ? null : m.id)}
+                              className={`rounded px-2.5 py-0.5 text-[11px] font-semibold ${
+                                learning
+                                  ? 'animate-pulse border border-[#f87171] bg-[#b1121a] text-white'
+                                  : 'border border-[#3d4554] bg-[#252a34] text-[#dce2ec] hover:bg-[#313846]'
+                              }`}
+                            >
+                              {learning ? 'Mova um controle MIDI...' : 'MIDI Learn'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

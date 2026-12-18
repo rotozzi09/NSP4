@@ -1,0 +1,55 @@
+name: Build Native Nord Stage 4 (Windows & macOS)
+
+on:
+  push:
+    paths:
+      - 'native-juce/**'
+      - '.github/workflows/build-native-juce.yml'
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (macOS Universal Binary)
+        run: cmake -S native-juce -B build-mac -G Xcode
+
+      - name: Build Standalone, AU, VST3
+        run: cmake --build build-mac --config Release -j 4
+
+      - name: Package macOS DMG
+        run: |
+          mkdir -p dist-mac
+          cp -R "build-mac/NordStage4Native_artefacts/Release/Standalone/Nord Stage 4 Native.app" dist-mac/
+          cp -R "build-mac/NordStage4Native_artefacts/Release/AU/Nord Stage 4 Native.component" dist-mac/
+          cp -R "build-mac/NordStage4Native_artefacts/Release/VST3/Nord Stage 4 Native.vst3" dist-mac/
+          hdiutil create -volname "Nord Stage 4 Native" -srcfolder dist-mac -ov -format UDZO NordStage4Native-macOS-Universal.dmg
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NordStage4Native-macOS
+          path: NordStage4Native-macOS-Universal.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Windows x64)
+        run: cmake -S native-juce -B build-win -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Standalone & VST3
+        run: cmake --build build-win --config Release -j 4
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NordStage4Native-Windows
+          path: |
+            build-win/NordStage4Native_artefacts/Release/Standalone/
+            build-win/NordStage4Native_artefacts/Release/VST3/
