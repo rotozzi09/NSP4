@@ -108,7 +108,7 @@ void NordDspEngine::noteOn(int midiNote, float velocity) {
 void NordDspEngine::noteOff(int midiNote) {
     for (auto& v : voices_) {
         if (v.active && v.midiNote == midiNote) {
-            v->held = false;
+            v.held = false;
             if (!sustainPedalDown_) {
                 v.pianoReleasing = true;
                 v.synthStage = 3; // Release
