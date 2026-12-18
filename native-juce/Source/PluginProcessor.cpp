@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <cmath>
+#include <algorithm>
 
 namespace {
 inline void setParamNormalized(juce::AudioProcessorValueTreeState& apvts,
