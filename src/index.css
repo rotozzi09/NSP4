@@ -2851,3 +2851,34 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.rack-format-filter {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.rack-filter-btn {
+  border-radius: 3px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  padding: 1.5px 6px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #94a3b8;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+
+.rack-filter-btn:hover {
+  border-color: #64748b;
+  color: #e2e8f0;
+}
+
+.rack-filter-btn.active {
+  border-color: #0ea5e9;
+  background: #0c4a6e;
+  color: #e0f2fe;
+}

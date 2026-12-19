@@ -62,7 +62,7 @@ const formatSampleRate = (sr: number): string => {
 };
 
 const shortFormatLabel = (fmt: string): string => {
-  if (/audiounit/i.test(fmt)) return 'AU';
+  if (/audiounit/i.test(fmt)) return 'AUv2';
   if (/vst3/i.test(fmt)) return 'VST3';
   return fmt || 'VST3';
 };
@@ -70,8 +70,9 @@ const shortFormatLabel = (fmt: string): string => {
 export const PalcoPluginRacks: React.FC = () => {
   const isNativeHost = useMemo(() => isJuceNativeRuntime(), []);
 
-  // Native JUCE 8 VST3/AU Rack state
+  // Native JUCE 8 VST3/AUv2 Rack state
   const [nativeState, setNativeState] = useState<NativeVst3RackState | null>(null);
+  const [formatFilter, setFormatFilter] = useState<'all' | 'vst3' | 'au'>('all');
 
   // Browser preview fallback state (localStorage)
   const [userLibrary, setUserLibrary] = useState<UserPluginItem[]>(() => {
@@ -227,8 +228,15 @@ export const PalcoPluginRacks: React.FC = () => {
   // ===========================================================================
   if (isNativeHost) {
     const plugins: NativeVst3PluginItem[] = nativeState?.plugins ?? [];
-    const fxPlugins = plugins.filter((p) => !p.isInstrument);
-    const instPlugins = plugins.filter((p) => p.isInstrument);
+    const vst3Count = plugins.filter((p) => /vst3/i.test(p.format)).length;
+    const auCount = plugins.filter((p) => /audiounit/i.test(p.format)).length;
+    const filteredPlugins = plugins.filter((p) => {
+      if (formatFilter === 'vst3') return /vst3/i.test(p.format);
+      if (formatFilter === 'au') return /audiounit/i.test(p.format);
+      return true;
+    });
+    const fxPlugins = filteredPlugins.filter((p) => !p.isInstrument);
+    const instPlugins = filteredPlugins.filter((p) => p.isInstrument);
     const scanning = nativeState?.scanning ?? false;
     const progressPct = Math.round((nativeState?.progress ?? 0) * 100);
     const srLabel = formatSampleRate(nativeState?.sampleRate ?? 48000);
@@ -260,11 +268,35 @@ export const PalcoPluginRacks: React.FC = () => {
       >
         <div className="palco-racks-topbar">
           <div className="racks-title-block">
-            {scanning && (
+            {scanning ? (
               <span className="racks-sub">
                 {`Escaneando (${progressPct}%): ${nativeState?.currentScanPlugin || 'Procurando plugins...'}`}
               </span>
-            )}
+            ) : plugins.length > 0 ? (
+              <div className="rack-format-filter" role="group" aria-label="Filtrar por formato">
+                <button
+                  type="button"
+                  onClick={() => setFormatFilter('all')}
+                  className={`rack-filter-btn ${formatFilter === 'all' ? 'active' : ''}`}
+                >
+                  {`Todos (${plugins.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormatFilter('vst3')}
+                  className={`rack-filter-btn ${formatFilter === 'vst3' ? 'active' : ''}`}
+                >
+                  {`VST3 (${vst3Count})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormatFilter('au')}
+                  className={`rack-filter-btn ${formatFilter === 'au' ? 'active' : ''}`}
+                >
+                  {`AUv2 (${auCount})`}
+                </button>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-2">
@@ -273,9 +305,9 @@ export const PalcoPluginRacks: React.FC = () => {
               disabled={scanning}
               onClick={() => juceVst3Host.scan(false)}
               className="rack-scan-btn"
-              title="Escanear pastas oficiais de VST3 e AU do sistema"
+              title="Escanear pastas oficiais de VST3 e AUv2 (.component) do sistema"
             >
-              {scanning ? `Escaneando ${progressPct}%` : plugins.length === 0 ? 'Escanear VST3/AU' : 'Atualizar Scan'}
+              {scanning ? `Escaneando ${progressPct}%` : plugins.length === 0 ? 'Escanear VST3 / AUv2' : 'Atualizar Scan'}
             </button>
             {plugins.length > 0 && !scanning && (
               <>
@@ -409,12 +441,18 @@ export const PalcoPluginRacks: React.FC = () => {
                         }
                       }}
                       className={`rack-select-input ${!slot.isOn ? 'opacity-60' : ''}`}
-                      title="Selecionar plugin VST3 ou AU instalado"
+                      title="Selecionar plugin VST3 ou AUv2 instalado"
                     >
                       <option value="">
                         {plugins.length === 0
-                          ? 'Clique em Escanear VST3/AU...'
-                          : 'Selecionar plugin VST3 / AU...'}
+                          ? 'Clique em Escanear VST3 / AUv2...'
+                          : filteredPlugins.length === 0
+                          ? `Nenhum plugin ${formatFilter === 'au' ? 'AUv2' : 'VST3'} encontrado`
+                          : formatFilter === 'au'
+                          ? 'Selecionar plugin AUv2...'
+                          : formatFilter === 'vst3'
+                          ? 'Selecionar plugin VST3...'
+                          : 'Selecionar plugin VST3 / AUv2...'}
                       </option>
                       {fxPlugins.length > 0 && (
                         <optgroup label={`Efeitos (${fxPlugins.length})`}>
@@ -450,7 +488,7 @@ export const PalcoPluginRacks: React.FC = () => {
                         title={
                           slot.editorOpen
                             ? 'Fechar janela nativa do plugin'
-                            : 'Abrir interface nativa do plugin VST3/AU'
+                            : 'Abrir interface nativa do plugin VST3 / AUv2'
                         }
                       >
                         {slot.editorOpen ? 'Fechar UI' : 'Abrir UI'}
@@ -462,7 +500,7 @@ export const PalcoPluginRacks: React.FC = () => {
                       disabled={slot.loading}
                       onClick={() => juceVst3Host.browseFile(slotIndex)}
                       className="rack-import-btn"
-                      title="Procurar manualmente um arquivo .vst3 ou .component no computador"
+                      title="Procurar manualmente um arquivo .vst3 ou .component (AUv2) no computador"
                     >
                       + Arquivo
                     </button>
@@ -556,7 +594,7 @@ export const PalcoPluginRacks: React.FC = () => {
                     className={`rack-plugin-name ${!slot.loaded ? 'text-[#94a3b8] italic' : ''}`}
                     title={slot.loaded ? slot.name : 'Slot vazio'}
                   >
-                    {slot.loaded ? slot.name : 'Slot Vazio · Sem VST3'}
+                    {slot.loaded ? slot.name : 'Slot Vazio · Sem Plugin'}
                   </div>
                   <span className="rack-tech-info">
                     {!slot.isOn
@@ -569,12 +607,12 @@ export const PalcoPluginRacks: React.FC = () => {
 
                 {slot.loaded && slot.fileName ? (
                   <div className="rack-filename truncate" title={slot.fileName}>
-                    Arquivo VST3:{' '}
+                    Arquivo:{' '}
                     <span className="text-[#93c5fd] font-mono">{slot.fileName}</span>
                   </div>
                 ) : (
                   <div className="rack-filename text-[#9ca3af]">
-                    Importe seu arquivo .vst3 ou selecione da sua lista
+                    Importe .vst3 / .component (AUv2) ou selecione da lista
                   </div>
                 )}
 
@@ -627,9 +665,9 @@ export const PalcoPluginRacks: React.FC = () => {
                     type="button"
                     onClick={() => fileInputRefs.current[slot.id]?.click()}
                     className="rack-import-btn"
-                    title="Importar arquivo .vst3 do seu computador"
+                    title="Importar arquivo .vst3 ou .component (AUv2) do seu computador"
                   >
-                    + Importar VST3
+                    + VST3 / AUv2
                   </button>
 
                   {slot.loaded && (

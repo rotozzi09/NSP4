@@ -66,6 +66,100 @@ juce::FileSearchPath getDefaultPluginSearchPathsForFormat(const juce::String& fo
 
     return paths;
 }
+
+#if JUCE_MAC
+juce::String normalizePluginMatchKey(const juce::String& text) {
+    return text.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
+}
+
+struct AuComponentCode {
+    juce::String type;
+    juce::String subtype;
+    juce::String manufacturer;
+};
+
+struct ComponentBundleInfo {
+    juce::String bundleName;
+    juce::Array<AuComponentCode> codes;
+};
+
+ComponentBundleInfo readComponentBundleInfo(const juce::File& componentBundle) {
+    ComponentBundleInfo info;
+    info.bundleName = componentBundle.getFileNameWithoutExtension();
+
+    const auto plistFile = componentBundle.getChildFile("Contents/Info.plist");
+    if (!plistFile.existsAsFile())
+        return info;
+
+    auto xml = juce::parseXML(plistFile);
+    if (!xml)
+        return info;
+
+    auto* dict = xml->getChildByName("dict");
+    if (!dict)
+        return info;
+
+    juce::String currentKey;
+    for (auto* child : dict->getChildIterator()) {
+        if (child->hasTagName("key")) {
+            currentKey = child->getAllSubText().trim();
+        } else {
+            if (currentKey == "CFBundleName" || currentKey == "CFBundleDisplayName") {
+                const auto val = child->getAllSubText().trim();
+                if (val.isNotEmpty() && info.bundleName == componentBundle.getFileNameWithoutExtension())
+                    info.bundleName = val;
+            } else if (currentKey == "AudioComponents" && child->hasTagName("array")) {
+                for (auto* compDict : child->getChildIterator()) {
+                    if (!compDict->hasTagName("dict"))
+                        continue;
+                    AuComponentCode code;
+                    juce::String ck;
+                    for (auto* entry : compDict->getChildIterator()) {
+                        if (entry->hasTagName("key")) {
+                            ck = entry->getAllSubText().trim();
+                        } else {
+                            const auto val = entry->getAllSubText().trim();
+                            if (ck == "type")
+                                code.type = val;
+                            else if (ck == "subtype")
+                                code.subtype = val;
+                            else if (ck == "manufacturer")
+                                code.manufacturer = val;
+                            ck.clear();
+                        }
+                    }
+                    if (code.type.isNotEmpty() && code.subtype.isNotEmpty() && code.manufacturer.isNotEmpty()) {
+                        info.codes.add(code);
+                    }
+                }
+            }
+            currentKey.clear();
+        }
+    }
+
+    return info;
+}
+
+bool descriptionMatchesComponentInfo(const juce::PluginDescription& desc,
+                                     const ComponentBundleInfo& info,
+                                     const juce::String& fileKey) {
+    if (!desc.pluginFormatName.containsIgnoreCase("AudioUnit"))
+        return false;
+
+    for (const auto& code : info.codes) {
+        const auto needle = code.type + "," + code.subtype + "," + code.manufacturer;
+        if (desc.fileOrIdentifier.contains(needle))
+            return true;
+    }
+
+    const auto nameKey = normalizePluginMatchKey(desc.name);
+    const auto bundleKey = normalizePluginMatchKey(info.bundleName);
+    if (nameKey.isNotEmpty() && (nameKey == fileKey || nameKey == bundleKey))
+        return true;
+
+    return false;
+}
+#endif
 } // namespace
 
 // =============================================================================
@@ -462,7 +556,7 @@ void PluginHostRack::browseAndLoadFile(int slotIndex) {
 
     const auto initialDir =
        #if JUCE_MAC
-        juce::File("/Library/Audio/Plug-Ins/VST3");
+        juce::File("/Library/Audio/Plug-Ins");
        #elif JUCE_WINDOWS
         juce::File("C:\\Program Files\\Common Files\\VST3");
        #else
@@ -477,7 +571,7 @@ void PluginHostRack::browseAndLoadFile(int slotIndex) {
        #endif
 
     activeChooser_ = std::make_unique<juce::FileChooser>(
-        "Selecionar plugin VST3 / AU",
+        "Selecionar plugin VST3 / AUv2",
         initialDir.exists() ? initialDir : juce::File::getSpecialLocation(juce::File::userHomeDirectory),
         patterns);
 
@@ -503,20 +597,97 @@ void PluginHostRack::loadPluginFromFile(int slotIndex, const juce::File& file) {
     juce::OwnedArray<juce::PluginDescription> found;
     const auto fullPath = file.getFullPathName();
 
-    for (int i = 0; i < formatManager_.getNumFormats(); ++i) {
-        auto* format = formatManager_.getFormat(i);
-        if (!format)
-            continue;
-        if (format->fileMightContainThisPluginType(fullPath)) {
-            format->findAllTypesForFile(found, fullPath);
-            if (!found.isEmpty())
+   #if JUCE_MAC
+    if (file.hasFileExtension(".component")) {
+        const auto info = readComponentBundleInfo(file);
+        const auto fileKey = normalizePluginMatchKey(file.getFileNameWithoutExtension());
+
+        // 1) Instant lookup against already-scanned AUv2 catalog
+        {
+            const juce::ScopedLock lock(catalogLock_);
+            for (const auto& desc : knownPlugins_.getTypes()) {
+                if (descriptionMatchesComponentInfo(desc, info, fileKey)) {
+                    found.add(new juce::PluginDescription(desc));
+                    break;
+                }
+            }
+        }
+
+        // 2) Fallback: match registered AudioComponent identifiers directly via AudioUnitPluginFormat
+        if (found.isEmpty()) {
+            for (int i = 0; i < formatManager_.getNumFormats(); ++i) {
+                auto* format = formatManager_.getFormat(i);
+                if (!format || !format->getName().containsIgnoreCase("AudioUnit"))
+                    continue;
+
+                const auto auIds = format->searchPathsForPlugins(
+                    format->getDefaultLocationsToSearch(), true, true);
+
+                juce::StringArray candidates;
+                for (const auto& id : auIds) {
+                    bool matchedCode = false;
+                    for (const auto& code : info.codes) {
+                        if (id.contains(code.type + "," + code.subtype + "," + code.manufacturer)) {
+                            matchedCode = true;
+                            break;
+                        }
+                    }
+                    if (matchedCode) {
+                        candidates.insert(0, id);
+                    }
+                }
+
+                for (const auto& candidate : candidates) {
+                    format->findAllTypesForFile(found, candidate);
+                    if (!found.isEmpty())
+                        break;
+                }
+
+                if (found.isEmpty()) {
+                    const auto bundleKey = normalizePluginMatchKey(info.bundleName);
+                    for (const auto& id : auIds) {
+                        const auto idKey = normalizePluginMatchKey(id);
+                        if ((fileKey.isNotEmpty() && idKey.contains(fileKey)) ||
+                            (bundleKey.isNotEmpty() && idKey.contains(bundleKey))) {
+                            format->findAllTypesForFile(found, id);
+                            if (!found.isEmpty())
+                                break;
+                        }
+                    }
+                }
                 break;
+            }
+        }
+
+        if (found.isEmpty()) {
+            slots_[static_cast<size_t>(slotIndex)].lastError =
+                "AUv2 não encontrado no registro do macOS. Clique em \"Escanear VST3 / AUv2\" primeiro: " +
+                file.getFileName();
+            notifyStateChanged();
+            return;
+        }
+    }
+   #endif
+
+    if (found.isEmpty()) {
+        for (int i = 0; i < formatManager_.getNumFormats(); ++i) {
+            auto* format = formatManager_.getFormat(i);
+            if (!format)
+                continue;
+            // Raw .component bundles must be resolved via AudioComponent identifiers above
+            if (format->getName().containsIgnoreCase("AudioUnit"))
+                continue;
+            if (format->fileMightContainThisPluginType(fullPath)) {
+                format->findAllTypesForFile(found, fullPath);
+                if (!found.isEmpty())
+                    break;
+            }
         }
     }
 
     if (found.isEmpty()) {
         slots_[static_cast<size_t>(slotIndex)].lastError =
-            "Arquivo não reconhecido como plugin VST3/AU válido: " + file.getFileName();
+            "Arquivo não reconhecido como plugin VST3/AUv2 válido: " + file.getFileName();
         notifyStateChanged();
         return;
     }
@@ -684,8 +855,11 @@ void PluginHostRack::openSlotEditor(int slotIndex) {
         return;
     }
 
+    const auto fmtLabel = slot.description.pluginFormatName.containsIgnoreCase("AudioUnit")
+        ? juce::String("AUv2")
+        : slot.description.pluginFormatName;
     const auto title = "Slot " + juce::String(slotIndex + 1) + " · " + slot.description.name +
-                       " (" + slot.description.pluginFormatName + ")";
+                       " (" + fmtLabel + ")";
 
     auto aliveFlag = alive_;
     slot.editorWindow = std::make_unique<PluginEditorWindow>(
