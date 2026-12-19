@@ -153,7 +153,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
             <GroupBox
               title="MOD 1"
               className="ns-row ns-between"
-              style={{ height: '92px' }}
+              style={{ height: '98px', padding: '8px 5px 4px' }}
             >
               <Knob
                 label="RATE"
@@ -186,7 +186,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 morphLed
                 onChange={(val) => onChange({ mod1: { ...effects.mod1, amount: val } })}
               />
-              <div className="ns-col" style={{ gap: '3px' }}>
+              <div className="ns-col" style={{ gap: '2px', flexShrink: 0 }}>
                 <TriMatrix
                   leftLabels={['RM', 'TREM', 'A-PAN']}
                   rightLabels={[
@@ -219,7 +219,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 <div
                   className="ns-row"
                   data-panel-control
-                  style={{ gap: '2px', cursor: 'pointer' }}
+                  style={{ gap: '2px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() =>
                     onChange({ mod1: { ...effects.mod1, variation: !mod1Variation } })
                   }
@@ -250,7 +250,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
             <GroupBox
               title="MOD 2"
               className="ns-row ns-between"
-              style={{ height: '86px' }}
+              style={{ height: '94px', padding: '8px 5px 4px' }}
             >
               <Knob
                 label="RATE"
@@ -268,7 +268,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 morphLed
                 onChange={(val) => onChange({ mod2: { ...effects.mod2, amount: val } })}
               />
-              <div className="ns-col" style={{ gap: '3px' }}>
+              <div className="ns-col" style={{ gap: '2px', flexShrink: 0 }}>
                 <TriMatrix
                   leftLabels={['CHOR', 'FLANG', 'PHAS']}
                   rightLabels={['VIBE', 'ENS', 'SPIN']}
@@ -291,7 +291,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 <div
                   className="ns-row"
                   data-panel-control
-                  style={{ cursor: 'pointer' }}
+                  style={{ gap: '2px', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
                   onClick={() =>
                     onChange({ mod2: { ...effects.mod2, variation: !mod2Variation } })
                   }
