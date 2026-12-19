@@ -5,6 +5,7 @@
 #include "PluginHostRack.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <atomic>
 
 class NordStage4Processor : public juce::AudioProcessor {
 public:
@@ -39,6 +40,8 @@ public:
     juce::MidiKeyboardState& getKeyboardState() { return keyboardState_; }
     nord::PluginHostRack& getPluginHostRack() { return pluginHostRack_; }
     void loadFactoryProgram(int index);
+    void applyStateFromVar(const juce::var& payload);
+    void setSustainPedal(bool down);
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -48,6 +51,7 @@ private:
     juce::MidiKeyboardState keyboardState_;
     nord::NordDspEngine dspEngine_;
     nord::PluginHostRack pluginHostRack_;
+    std::atomic<int> pendingSustainEvent_ { -1 };
     int currentProgramIndex_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NordStage4Processor)

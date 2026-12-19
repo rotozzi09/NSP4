@@ -4,6 +4,7 @@ import {
   DEFAULT_NS4_MIDI_MAPPINGS,
   detectDefaultBackend,
 } from './audio/nativeBridge';
+import { isJuceNativeRuntime, juceAudioBridge } from './audio/juceBridge';
 import { nordEngine } from './audio/nordEngine';
 import { BayEffects } from './components/BayEffects';
 import { BayMaster } from './components/BayMaster';
@@ -118,7 +119,184 @@ const SPLIT_LED_POSITIONS = [
   '83.8%',
 ];
 
+const ORGAN_MODEL_IDX: Record<string, number> = {
+  B3: 0,
+  B3Bass: 0,
+  Vox: 1,
+  Farfisa: 2,
+  Pipe1: 3,
+  Pipe2: 4,
+};
+
+const PERC_IDX: Record<string, number> = {
+  off: 0,
+  '2nd': 1,
+  '3rd': 2,
+};
+
+const ROTARY_SPEED_IDX: Record<string, number> = {
+  stop: 0,
+  slow: 1,
+  fast: 2,
+};
+
+const PIANO_CAT_IDX: Record<string, number> = {
+  Grand: 0,
+  Misc: 0,
+  Upright: 1,
+  Electric: 2,
+  Clav: 3,
+  Digital: 4,
+};
+
+const PIANO_BRIGHT_VAL: Record<string, number> = {
+  soft: 0.25,
+  none: 0.55,
+  mid: 0.55,
+  dyno1: 0.72,
+  bright: 0.85,
+  dyno2: 0.9,
+};
+
+const SYNTH_WAVE_IDX: Record<string, number> = {
+  supersaw: 0,
+  saw: 1,
+  square: 2,
+  triangle: 3,
+  fm_bell: 4,
+  warm_pad: 5,
+};
+
+const MOD1_TYPE_IDX: Record<string, number> = {
+  RM: 0,
+  TREM: 1,
+  PUMP: 1,
+  'A-PAN': 2,
+  'A-WAH': 3,
+  WAH: 3,
+};
+
+const MOD2_TYPE_IDX: Record<string, number> = {
+  CHOR: 0,
+  FLANG: 1,
+  PHAS: 2,
+  VIBE: 3,
+  ENS: 3,
+  SPIN: 3,
+};
+
+const AMP_MODEL_IDX: Record<string, number> = {
+  SMALL: 0,
+  JC: 1,
+  TWIN: 2,
+  ROTARY: 3,
+  LP: 4,
+  HP: 5,
+};
+
+const REVERB_TYPE_IDX: Record<string, number> = {
+  ROOM: 0,
+  BOOTH: 1,
+  SPRING: 2,
+  STAGE: 3,
+  HALL: 4,
+  CATH: 5,
+};
+
+function buildNativeParamsPayload(
+  organ: OrganState,
+  piano: PianoState,
+  synth: SynthState,
+  effects: EffectsState,
+  master: MasterState,
+  outputGain: number
+): Record<string, number | boolean> {
+  const activePiano = resolvePianoLayer(piano, piano.activeLayer ?? 'A');
+  const activeSynth = resolveSynthLayer(synth, synth.activeLayer ?? 'A');
+  const fxOn = effects.enabled;
+
+  const organLevel = Math.min(
+    1,
+    (organ.layerA ? organ.levelA : 0) + (organ.layerB ? organ.levelB : 0)
+  );
+  const pianoLevel = Math.min(
+    1,
+    (piano.layerA ? piano.levelA : 0) + (piano.layerB ? piano.levelB : 0)
+  );
+  const synthLevel = Math.min(
+    1,
+    (synth.layerA ? synth.levelA : 0) +
+      (synth.layerB ? synth.levelB : 0) +
+      (synth.layerC ? synth.levelC : 0)
+  );
+
+  const payload: Record<string, number | boolean> = {
+    masterLevel: Math.max(0, Math.min(1, master.masterLevel * outputGain)),
+    bpm: Math.max(40, Math.min(220, master.bpm)),
+
+    organOn: organ.enabled && (organ.layerA || organ.layerB),
+    organLevel,
+    organModel: ORGAN_MODEL_IDX[organ.model] ?? 0,
+    percussion: PERC_IDX[organ.percussion] ?? 0,
+    rotaryOn: organ.rotaryOn,
+    rotarySpeed: ROTARY_SPEED_IDX[organ.rotarySpeed] ?? 1,
+    rotaryDrive: organ.rotaryDrive,
+
+    pianoOn: piano.enabled && (piano.layerA || piano.layerB),
+    pianoLevel,
+    pianoCat: PIANO_CAT_IDX[activePiano.category] ?? 0,
+    pianoBright: PIANO_BRIGHT_VAL[activePiano.timbre] ?? 0.55,
+    stringRes: piano.stringRes,
+
+    synthOn: synth.enabled && (synth.layerA || synth.layerB || synth.layerC),
+    synthLevel,
+    synthWave: SYNTH_WAVE_IDX[activeSynth.wave] ?? 0,
+    cutoff: activeSynth.cutoff,
+    resonance: activeSynth.resonance,
+    filterEnv: activeSynth.filterEnv,
+    attack: activeSynth.attack,
+    decay: activeSynth.decay,
+    release: activeSynth.release,
+    unison: activeSynth.unison,
+    arpOn: activeSynth.arpEnabled,
+
+    mod1On: fxOn && effects.mod1.enabled,
+    mod1Type: MOD1_TYPE_IDX[effects.mod1.type] ?? 1,
+    mod1Rate: effects.mod1.rate,
+    mod1Amt: effects.mod1.amount,
+
+    mod2On: fxOn && effects.mod2.enabled,
+    mod2Type: MOD2_TYPE_IDX[effects.mod2.type] ?? 0,
+    mod2Rate: effects.mod2.rate,
+    mod2Amt: effects.mod2.amount,
+
+    ampOn: fxOn && effects.amp.enabled,
+    ampModel: AMP_MODEL_IDX[effects.amp.model] ?? 3,
+    ampDrive: effects.amp.drive,
+
+    delayOn: fxOn && effects.delay.enabled,
+    delayMs: Math.max(60, Math.min(1000, 80 + effects.delay.tempo * 620)),
+    delayFb: Math.max(0, Math.min(0.85, effects.delay.feedback)),
+    delayWet: effects.delay.dryWet,
+    delayPingPong: effects.delay.pingPong,
+
+    compOn: fxOn && effects.comp.enabled,
+    compAmt: effects.comp.amount,
+
+    reverbOn: fxOn && effects.reverb.enabled,
+    reverbType: REVERB_TYPE_IDX[effects.reverb.type] ?? 3,
+    reverbWet: effects.reverb.dryWet,
+  };
+
+  for (let i = 0; i < 9; i++) {
+    payload[`drawbar${i}`] = Math.max(0, Math.min(8, organ.drawbars[i] ?? 0));
+  }
+
+  return payload;
+}
+
 export default function App() {
+  const isNativeHost = useMemo(() => isJuceNativeRuntime(), []);
   const [programs, setPrograms] = useState<NordProgram[]>(() =>
     JSON.parse(JSON.stringify(FACTORY_PROGRAMS))
   );
@@ -283,29 +461,48 @@ export default function App() {
   const qwertyPressedRef = useRef<Map<string, number>>(new Map());
   const lastFocusTimeRef = useRef<number>(0);
 
-  // Sync audio engine with current panel state
+  // Sync audio engine with current panel state (Native JUCE C++ DSP -> VST3/AUv2 racks, or Web Audio preview)
   useEffect(() => {
+    if (isNativeHost) {
+      juceAudioBridge.syncState(
+        buildNativeParamsPayload(organ, piano, synth, effects, master, audioConfig.outputGain)
+      );
+      return;
+    }
+  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain]);
+
+  useEffect(() => {
+    if (!isNativeHost) return;
+    juceAudioBridge.sustain(master.sustain);
+  }, [isNativeHost, master.sustain]);
+
+  useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncOrgan(organ);
-  }, [organ]);
+  }, [isNativeHost, organ]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncPiano(piano);
-  }, [piano]);
+  }, [isNativeHost, piano]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncSynth(synth);
-  }, [synth]);
+  }, [isNativeHost, synth]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncEffects(effects);
-  }, [effects]);
+  }, [isNativeHost, effects]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncMaster({
       ...master,
       masterLevel: master.masterLevel * audioConfig.outputGain,
     });
-  }, [master, audioConfig.outputGain]);
+  }, [isNativeHost, master, audioConfig.outputGain]);
 
   useEffect(() => {
     applyNativeAudioConfig(audioConfig).catch(() => {
@@ -314,14 +511,23 @@ export default function App() {
   }, [audioConfig]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncZoneShifts(zoneShifts);
-  }, [zoneShifts]);
+  }, [isNativeHost, zoneShifts]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     nordEngine.syncMorph(morph);
-  }, [morph]);
+  }, [isNativeHost, morph]);
 
   const unlockAudio = useCallback(async () => {
+    if (isNativeHost) {
+      juceAudioBridge.syncState(
+        buildNativeParamsPayload(organ, piano, synth, effects, master, audioConfig.outputGain)
+      );
+      setAudioActive(true);
+      return;
+    }
     await nordEngine.ensureStarted();
     nordEngine.syncOrgan(organ);
     nordEngine.syncPiano(piano);
@@ -331,10 +537,22 @@ export default function App() {
     nordEngine.syncZoneShifts(zoneShifts);
     nordEngine.syncMorph(morph);
     setAudioActive(true);
-  }, [organ, piano, synth, effects, master, zoneShifts, morph]);
+  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain, zoneShifts, morph]);
 
   const handleNoteDown = useCallback(
     async (midi: number, velocity = 0.86) => {
+      if (isNativeHost) {
+        if (!audioActive) {
+          setAudioActive(true);
+        }
+        setActiveNotes((prev) => {
+          const next = new Set(prev);
+          next.add(midi);
+          return next;
+        });
+        juceAudioBridge.noteOn(midi, velocity);
+        return;
+      }
       if (!audioActive) {
         await unlockAudio();
       }
@@ -345,26 +563,37 @@ export default function App() {
       });
       await nordEngine.noteOn(midi, velocity);
     },
-    [audioActive, unlockAudio]
+    [isNativeHost, audioActive, unlockAudio]
   );
 
-  const handleNoteUp = useCallback((midi: number) => {
-    setActiveNotes((prev) => {
-      if (!prev.has(midi)) return prev;
-      const next = new Set(prev);
-      next.delete(midi);
-      return next;
-    });
-    nordEngine.noteOff(midi);
-  }, []);
+  const handleNoteUp = useCallback(
+    (midi: number) => {
+      setActiveNotes((prev) => {
+        if (!prev.has(midi)) return prev;
+        const next = new Set(prev);
+        next.delete(midi);
+        return next;
+      });
+      if (isNativeHost) {
+        juceAudioBridge.noteOff(midi);
+        return;
+      }
+      nordEngine.noteOff(midi);
+    },
+    [isNativeHost]
+  );
 
   const handlePanic = useCallback(() => {
-    nordEngine.panic();
+    if (isNativeHost) {
+      juceAudioBridge.panic();
+    } else {
+      nordEngine.panic();
+    }
     setActiveNotes(new Set());
     demoTimersRef.current.forEach((t) => window.clearTimeout(t));
     demoTimersRef.current = [];
     setDemoPlaying(false);
-  }, []);
+  }, [isNativeHost]);
 
   // Load program preset
   const handleSelectProgram = useCallback((idx: number) => {

@@ -8,7 +8,7 @@ inline void setParamNormalized(juce::AudioProcessorValueTreeState& apvts,
                                const juce::String& paramId,
                                float rawValue) {
     if (auto* param = apvts.getParameter(paramId)) {
-        param->setValueNotifyingHost(param->convertTo0to1(rawValue));
+        param->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, param->convertTo0to1(rawValue)));
     }
 }
 } // namespace
@@ -225,6 +225,11 @@ bool NordStage4Processor::isBusesLayoutSupported(const BusesLayout& layouts) con
 void NordStage4Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
 
+    const int sustainState = pendingSustainEvent_.exchange(-1, std::memory_order_acq_rel);
+    if (sustainState >= 0) {
+        midiMessages.addEvent(juce::MidiMessage::controllerEvent(1, 64, sustainState ? 127 : 0), 0);
+    }
+
     keyboardState_.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     const auto snapshot = readParamsSnapshot();
     dspEngine_.process(buffer, midiMessages, snapshot);
@@ -318,6 +323,29 @@ void NordStage4Processor::loadFactoryProgram(int index) {
     setParamNormalized(apvts_, "reverbOn", p.reverbOn ? 1.f : 0.f);
     setParamNormalized(apvts_, "reverbType", static_cast<float>(p.reverbType));
     setParamNormalized(apvts_, "reverbWet", p.reverbWet);
+}
+
+void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
+    auto* obj = payload.getDynamicObject();
+    if (!obj)
+        return;
+
+    const auto& props = obj->getProperties();
+    for (int i = 0; i < props.size(); ++i) {
+        const auto key = props.getName(i).toString();
+        const auto& val = props.getValueAt(i);
+        if (val.isBool()) {
+            setParamNormalized(apvts_, key, static_cast<bool>(val) ? 1.0f : 0.0f);
+        } else if (val.isDouble() || val.isInt() || val.isInt64()) {
+            const float f = static_cast<float>(val);
+            if (std::isfinite(f))
+                setParamNormalized(apvts_, key, f);
+        }
+    }
+}
+
+void NordStage4Processor::setSustainPedal(bool down) {
+    pendingSustainEvent_.store(down ? 1 : 0, std::memory_order_release);
 }
 
 void NordStage4Processor::getStateInformation(juce::MemoryBlock& destData) {

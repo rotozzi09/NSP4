@@ -100,3 +100,16 @@ export const juceVst3Host = {
   openEditor: (slotIndex: number) => emitJuceEvent('vst3OpenEditor', { slotIndex }),
   closeEditor: (slotIndex: number) => emitJuceEvent('vst3CloseEditor', { slotIndex }),
 };
+
+export const juceAudioBridge = {
+  noteOn: (note: number, velocity = 0.85) =>
+    emitJuceEvent('noteOn', { note, velocity }),
+  noteOff: (note: number) =>
+    emitJuceEvent('noteOff', { note }),
+  panic: () =>
+    emitJuceEvent('panic'),
+  sustain: (down: boolean) =>
+    emitJuceEvent('sustain', { down }),
+  syncState: (params: Record<string, number | boolean>) =>
+    emitJuceEvent('syncNordState', params),
+};

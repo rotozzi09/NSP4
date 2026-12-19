@@ -148,6 +148,13 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
         .withEventListener("panic", [this](const juce::var&) {
             processorRef_.getKeyboardState().allNotesOff(0);
         })
+        .withEventListener("sustain", [this](const juce::var& payload) {
+            const bool down = static_cast<bool>(payload.getProperty("down", false));
+            processorRef_.setSustainPedal(down);
+        })
+        .withEventListener("syncNordState", [this](const juce::var& payload) {
+            processorRef_.applyStateFromVar(payload);
+        })
         .withEventListener("setParam", [this](const juce::var& payload) {
             const auto id = payload.getProperty("id", "").toString();
             if (id.isEmpty()) return;
