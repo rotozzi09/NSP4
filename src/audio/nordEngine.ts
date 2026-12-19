@@ -5,6 +5,7 @@ import {
   PianoLayerId,
   PianoLayerParams,
   PianoState,
+  RestoreEntry,
   ReverbType,
   SynthLayerId,
   SynthLayerParams,
@@ -16,12 +17,21 @@ import {
   arpRateToValue,
   resolveSynthLayer,
 } from '../utils/synthLayers';
+import { sf2Store, Sf2Zone } from './sf2Parser';
+
+interface Sf2SourceHandle {
+  src: AudioBufferSourceNode;
+  baseRate: number;
+  env: GainNode;
+  zone: Sf2Zone;
+}
 
 interface ActiveVoice {
   note: number;
   stop: (immediate?: boolean) => void;
   organOsc?: OscillatorNode;
   synthOscs?: OscillatorNode[];
+  sf2Sources?: Sf2SourceHandle[];
   synthFilter?: BiquadFilterNode;
   synthFilter2?: BiquadFilterNode;
   synthVibGain?: GainNode;
@@ -160,6 +170,7 @@ export class NordAudioEngine {
   private arpDirection = 1;
   private lastArpNote: number | null = null;
   private currentOrganWave: PeriodicWave | null = null;
+  private sf2EntriesByName: Map<string, RestoreEntry> = new Map();
 
   public async ensureStarted(): Promise<AudioContext> {
     if (!this.ctx) {
@@ -615,6 +626,15 @@ export class NordAudioEngine {
     if (this.synthState) this.syncSynth(this.synthState);
     if (this.effectsState) this.syncEffects(this.effectsState);
     if (this.masterState) this.syncMaster(this.masterState);
+  }
+
+  public syncSf2Entries(entries: RestoreEntry[]) {
+    this.sf2EntriesByName.clear();
+    for (const entry of entries) {
+      if ((entry.format === 'sf2' || entry.format === 'sf3') && entry.sf2SourceId && entry.rawBytes) {
+        this.sf2EntriesByName.set(entry.name, entry);
+      }
+    }
   }
 
   public syncZoneShifts(shifts: { org: number; pno: number; syn: number }) {
@@ -1389,6 +1409,11 @@ export class NordAudioEngine {
               osc.frequency.setTargetAtTime(v.baseFreq * ratio * detuneRatio, now, 0.015);
             });
           }
+          if (v.sf2Sources) {
+            v.sf2Sources.forEach(({ src, baseRate }) => {
+              src.playbackRate.setTargetAtTime(baseRate * ratio, now, 0.015);
+            });
+          }
         });
       });
     }
@@ -1494,7 +1519,13 @@ export class NordAudioEngine {
       pianoLayers.forEach((pLayerId) => {
         const cfg = resolvePianoLayer(this.pianoState, pLayerId);
         if (cfg.modelName.trim().length > 0) {
-          const v = this.spawnPianoVoice(midiNote, midiNote + this.zoneShifts.pno * 12, velocity, cfg);
+          const v = this.spawnPianoVoice(
+            midiNote,
+            midiNote + this.zoneShifts.pno * 12,
+            velocity,
+            cfg,
+            pLayerId
+          );
           if (v) spawned.push(v);
         }
       });
@@ -1584,15 +1615,111 @@ export class NordAudioEngine {
     };
   }
 
+  private spawnSf2Zones(
+    sf2Entry: RestoreEntry,
+    pitchedMidi: number,
+    velocity: number,
+    destination: AudioNode,
+    bendRatio: number,
+    gainScale: number,
+    attackMinSec = 0,
+    pitchModSources?: {
+      vibGain?: GainNode;
+      lfoPitchGain?: GainNode | null;
+      lfoCtrlGain?: GainNode | null;
+    }
+  ): Sf2SourceHandle[] | null {
+    if (!sf2Entry.sf2SourceId || !sf2Entry.rawBytes) return null;
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const bank = sf2Store.register(sf2Entry.sf2SourceId, sf2Entry.rawBytes);
+    if (!bank || bank.isCompressedSf3) return null;
+
+    const vel127 = Math.max(1, Math.min(127, Math.round(velocity * 127)));
+    const match = sf2Store.findMatchingZones(
+      sf2Entry.sf2SourceId,
+      sf2Entry.sf2Bank ?? 0,
+      sf2Entry.sf2Preset ?? 0,
+      pitchedMidi,
+      vel127
+    );
+    if (!match || match.zones.length === 0) return null;
+
+    const handles: Sf2SourceHandle[] = [];
+    for (const zone of match.zones) {
+      const buf = sf2Store.getSampleAudioBuffer(ctx, match.sf2, zone);
+      if (!buf) continue;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const semitones =
+        (pitchedMidi - zone.rootKey) * (zone.scaleTuning / 100) +
+        zone.coarseTune +
+        (zone.fineTune + zone.chCorrection) / 100;
+      const baseRate = Math.pow(2, semitones / 12);
+      src.playbackRate.setValueAtTime(baseRate * bendRatio, now);
+
+      if (zone.sampleModes === 1 || zone.sampleModes === 3) {
+        const sr = Math.max(8000, Math.min(192000, zone.sampleRate || 44100));
+        const loopStartSec = Math.max(0, (zone.loopStart - zone.start) / sr);
+        const loopEndSec = Math.min(buf.duration, (zone.loopEnd - zone.start) / sr);
+        if (loopEndSec > loopStartSec) {
+          src.loop = true;
+          src.loopStart = loopStartSec;
+          src.loopEnd = loopEndSec;
+        }
+      }
+
+      if (pitchModSources?.vibGain) pitchModSources.vibGain.connect(src.detune);
+      if (pitchModSources?.lfoPitchGain) pitchModSources.lfoPitchGain.connect(src.detune);
+      if (pitchModSources?.lfoCtrlGain) pitchModSources.lfoCtrlGain.connect(src.detune);
+
+      const zoneFilter = ctx.createBiquadFilter();
+      zoneFilter.type = 'lowpass';
+      zoneFilter.frequency.setValueAtTime(Math.min(19500, zone.filterFcHz), now);
+      zoneFilter.Q.value = Math.max(0.5, 0.7 + zone.filterQDb * 0.25);
+
+      const zonePan = ctx.createStereoPanner();
+      zonePan.pan.setValueAtTime(Math.max(-1, Math.min(1, zone.pan)), now);
+
+      const env = ctx.createGain();
+      const peak = Math.max(0.001, gainScale * velocity * zone.attenuationGain);
+      const atkSec = Math.max(0.002, zone.attackSec, attackMinSec);
+      const holdEnd = now + atkSec + zone.holdSec;
+      const decEnd = holdEnd + Math.max(0.005, zone.decaySec);
+      const sustainTarget = Math.max(0.0005, peak * zone.sustainLevel);
+
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peak, now + atkSec);
+      if (zone.holdSec > 0.001) {
+        env.gain.setValueAtTime(peak, holdEnd);
+      }
+      env.gain.exponentialRampToValueAtTime(sustainTarget, decEnd);
+
+      src.connect(zoneFilter);
+      zoneFilter.connect(zonePan);
+      zonePan.connect(env);
+      env.connect(destination);
+      src.start(now);
+
+      handles.push({ src, baseRate, env, zone });
+    }
+
+    return handles.length > 0 ? handles : null;
+  }
+
   private spawnPianoVoice(
     keyMidi: number,
     pitchedMidi: number,
     rawVel: number,
-    layerCfg?: PianoLayerParams
+    layerCfg?: PianoLayerParams,
+    layerId: PianoLayerId = 'A'
   ): ActiveVoice | null {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
     const freq = midiToFreq(pitchedMidi);
+    const bendRatio = Math.pow(2, ((this.masterState?.pitchBend ?? 0) * 2) / 12);
     const p = this.pianoState;
     const pCat = layerCfg?.category ?? p.category;
     const pModel = layerCfg?.modelName ?? p.modelName;
@@ -1604,6 +1731,10 @@ export class NordAudioEngine {
         : p.kbTouch === 'heavy'
         ? rawVel * 0.78
         : rawVel;
+
+    const maxPianoBusLvl = Math.max(0.01, Math.max(p.layerA ? p.levelA : 0, p.layerB ? p.levelB : 0));
+    const layerLvl = layerId === 'B' ? p.levelB : p.levelA;
+    const layerGainScale = Math.max(0, Math.min(1, layerLvl / maxPianoBusLvl));
 
     const voiceOut = ctx.createGain();
     voiceOut.gain.setValueAtTime(0.0001, now);
@@ -1629,10 +1760,63 @@ export class NordAudioEngine {
         : pTimbre === 'mid'
         ? 1.05
         : 1.0;
-    toneFilter.frequency.setValueAtTime(Math.min(16000, baseCutoff * timbreMult), now);
+    toneFilter.frequency.setValueAtTime(Math.min(18500, baseCutoff * timbreMult), now);
     toneFilter.Q.value =
       pCat === 'Clav' ? 2.4 : pTimbre === 'dyno1' || pTimbre === 'dyno2' ? 1.8 : 0.7;
     toneFilter.connect(voiceOut);
+
+    const sf2Entry = this.sf2EntriesByName.get(pModel);
+    if (sf2Entry) {
+      const sf2FilterCutoff =
+        pTimbre === 'soft'
+          ? 3800
+          : pTimbre === 'bright' || pTimbre === 'dyno1' || pTimbre === 'dyno2'
+          ? 18500
+          : 15000;
+      toneFilter.frequency.setValueAtTime(sf2FilterCutoff, now);
+      toneFilter.Q.value = 0.7;
+      voiceOut.gain.setValueAtTime(layerGainScale, now);
+
+      const sf2Handles = this.spawnSf2Zones(
+        sf2Entry,
+        pitchedMidi,
+        vel,
+        toneFilter,
+        bendRatio,
+        0.65
+      );
+      if (sf2Handles) {
+        return {
+          note: keyMidi,
+          baseFreq: freq,
+          sf2Sources: sf2Handles,
+          isOrgan: false,
+          isPiano: true,
+          isSynth: false,
+          stop: (immediate) => {
+            const t = ctx.currentTime;
+            sf2Handles.forEach(({ src, env, zone }) => {
+              const rel = immediate ? 0.03 : Math.max(zone.releaseSec, p.softRelease ? 0.55 : 0.22);
+              if (zone.sampleModes === 3 && !immediate) {
+                try {
+                  src.loop = false;
+                } catch {
+                  // ignore
+                }
+              }
+              env.gain.cancelScheduledValues(t);
+              env.gain.setValueAtTime(Math.max(0.0001, env.gain.value), t);
+              env.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+              try {
+                src.stop(t + rel + 0.05);
+              } catch {
+                // ignore
+              }
+            });
+          },
+        };
+      }
+    }
 
     const oscs: OscillatorNode[] = [];
 
@@ -1670,9 +1854,9 @@ export class NordAudioEngine {
       oscs.push(carrier, mod, body);
 
       const sustainTime = isWurly ? 2.4 : 4.2;
-      voiceOut.gain.linearRampToValueAtTime(0.45 * vel, now + 0.004);
+      voiceOut.gain.linearRampToValueAtTime(0.45 * vel * layerGainScale, now + 0.004);
       voiceOut.gain.exponentialRampToValueAtTime(0.001, now + sustainTime);
-    } else if (p.category === 'Clav') {
+    } else if (pCat === 'Clav') {
       const osc1 = ctx.createOscillator();
       osc1.type = 'sawtooth';
       osc1.frequency.setValueAtTime(freq, now);
@@ -1694,13 +1878,13 @@ export class NordAudioEngine {
       osc2.start(now);
       oscs.push(osc1, osc2);
 
-      voiceOut.gain.linearRampToValueAtTime(0.42 * vel, now + 0.003);
+      voiceOut.gain.linearRampToValueAtTime(0.42 * vel * layerGainScale, now + 0.003);
       voiceOut.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
     } else {
       const partials = [1, 2, 3, 4];
       const amps = [0.62, 0.25, 0.11, 0.06];
       const noteScale = Math.max(0.35, 1 - (pitchedMidi - 21) / 96);
-      const decayTime = (p.category === 'Upright' ? 3.2 : 4.8) * noteScale + (p.stringRes ? 1.1 : 0);
+      const decayTime = (pCat === 'Upright' ? 3.2 : 4.8) * noteScale + (p.stringRes ? 1.1 : 0);
 
       partials.forEach((mult, idx) => {
         const osc = ctx.createOscillator();
@@ -1730,7 +1914,7 @@ export class NordAudioEngine {
       hammer.start(now);
       hammer.stop(now + 0.04);
 
-      voiceOut.gain.linearRampToValueAtTime(0.5 * vel, now + 0.004);
+      voiceOut.gain.linearRampToValueAtTime(0.5 * vel * layerGainScale, now + 0.004);
       voiceOut.gain.exponentialRampToValueAtTime(0.0008, now + decayTime);
     }
 
@@ -1740,7 +1924,7 @@ export class NordAudioEngine {
       const spreadCents = unisonLvl === 1 ? 4.5 : unisonLvl === 2 ? 9.5 : 16;
       [-spreadCents, spreadCents].forEach((cents) => {
         const uOsc = ctx.createOscillator();
-        uOsc.type = p.category === 'Clav' ? 'sawtooth' : 'triangle';
+        uOsc.type = pCat === 'Clav' ? 'sawtooth' : 'triangle';
         uOsc.frequency.setValueAtTime(freq, now);
         uOsc.detune.setValueAtTime(cents, now);
         const uGain = ctx.createGain();
@@ -1903,42 +2087,67 @@ export class NordAudioEngine {
     }
 
     const oscs: OscillatorNode[] = [];
+    let sf2Handles: Sf2SourceHandle[] | undefined;
     const samplesMode = s.samplesMode ?? false;
 
     if (samplesMode) {
-      // Sample-style warm layered acoustic/ensemble timbre
-      const layers: Array<{ type: OscillatorType; mult: number; gain: number }> = [
-        { type: 'triangle', mult: 1, gain: 0.56 },
-        { type: 'sine', mult: 2, gain: 0.24 },
-        { type: 'sawtooth', mult: 1, gain: 0.22 },
-      ];
-      layers.forEach((l, idx) => {
-        const osc = ctx.createOscillator();
-        osc.type = l.type;
-        const detuneRatio = idx === 2 ? 1.003 : 1;
-        osc.frequency.setValueAtTime(startFreq * l.mult * bendRatio * detuneRatio, now);
-        if (startFreq !== baseFreq) {
-          osc.frequency.setTargetAtTime(
-            baseFreq * l.mult * bendRatio * detuneRatio,
-            now,
-            glideTimeConst
-          );
-        }
-        if (s.oscEnvToPitch) {
-          osc.detune.setValueAtTime(260, now);
-          osc.detune.exponentialRampToValueAtTime(0.01, now + 0.04 + s.attack * 0.4);
-        }
-        voiceVibGain.connect(osc.detune);
-        this.synthLfoPitchGain?.connect(osc.detune);
-        (idx % 2 === 0 ? this.synthLfoCtrlPosGain : this.synthLfoCtrlNegGain)?.connect(osc.detune);
+      const sf2Entry = s.presetName ? this.sf2EntriesByName.get(s.presetName) : undefined;
+      const spawnedSf2 = sf2Entry
+        ? this.spawnSf2Zones(
+            sf2Entry,
+            pitchedMidi,
+            velocity,
+            filter,
+            bendRatio,
+            0.9,
+            s.attack * 0.9,
+            {
+              vibGain: voiceVibGain,
+              lfoPitchGain: this.synthLfoPitchGain,
+              lfoCtrlGain: this.synthLfoCtrlPosGain,
+            }
+          )
+        : null;
 
-        const g = ctx.createGain();
-        g.gain.value = l.gain;
-        osc.connect(g);
-        g.connect(filter);
-        osc.start(now);
-        oscs.push(osc);
-      });
+      if (spawnedSf2) {
+        sf2Handles = spawnedSf2;
+        amp.gain.cancelScheduledValues(now);
+        amp.gain.setValueAtTime(0.85, now);
+      } else {
+        // Sample-style warm layered fallback when using factory preset names without SF2 bytes
+        const layers: Array<{ type: OscillatorType; mult: number; gain: number }> = [
+          { type: 'triangle', mult: 1, gain: 0.56 },
+          { type: 'sine', mult: 2, gain: 0.24 },
+          { type: 'sawtooth', mult: 1, gain: 0.22 },
+        ];
+        layers.forEach((l, idx) => {
+          const osc = ctx.createOscillator();
+          osc.type = l.type;
+          const detuneRatio = idx === 2 ? 1.003 : 1;
+          osc.frequency.setValueAtTime(startFreq * l.mult * bendRatio * detuneRatio, now);
+          if (startFreq !== baseFreq) {
+            osc.frequency.setTargetAtTime(
+              baseFreq * l.mult * bendRatio * detuneRatio,
+              now,
+              glideTimeConst
+            );
+          }
+          if (s.oscEnvToPitch) {
+            osc.detune.setValueAtTime(260, now);
+            osc.detune.exponentialRampToValueAtTime(0.01, now + 0.04 + s.attack * 0.4);
+          }
+          voiceVibGain.connect(osc.detune);
+          this.synthLfoPitchGain?.connect(osc.detune);
+          (idx % 2 === 0 ? this.synthLfoCtrlPosGain : this.synthLfoCtrlNegGain)?.connect(osc.detune);
+
+          const g = ctx.createGain();
+          g.gain.value = l.gain;
+          osc.connect(g);
+          g.connect(filter);
+          osc.start(now);
+          oscs.push(osc);
+        });
+      }
     } else if (s.wave === 'fm_bell') {
       const carrier = ctx.createOscillator();
       carrier.type = 'sine';
@@ -2011,6 +2220,7 @@ export class NordAudioEngine {
       baseFreq,
       synthLayerId: layerId,
       synthOscs: oscs,
+      sf2Sources: sf2Handles,
       synthFilter: filter,
       synthFilter2: filter2,
       synthVibGain: voiceVibGain,
@@ -2020,9 +2230,32 @@ export class NordAudioEngine {
       stop: (immediate) => {
         const t = ctx.currentTime;
         const rel = immediate ? 0.03 : 0.04 + s.release * 1.4;
-        amp.gain.cancelScheduledValues(t);
-        amp.gain.setValueAtTime(Math.max(0.0001, amp.gain.value), t);
-        amp.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+        let maxRel = rel;
+        if (sf2Handles) {
+          sf2Handles.forEach(({ src, env, zone }) => {
+            const zRel = immediate ? 0.03 : Math.max(zone.releaseSec, rel);
+            if (zRel > maxRel) maxRel = zRel;
+            if (zone.sampleModes === 3 && !immediate) {
+              try {
+                src.loop = false;
+              } catch {
+                // ignore
+              }
+            }
+            env.gain.cancelScheduledValues(t);
+            env.gain.setValueAtTime(Math.max(0.0001, env.gain.value), t);
+            env.gain.exponentialRampToValueAtTime(0.0001, t + zRel);
+            try {
+              src.stop(t + zRel + 0.05);
+            } catch {
+              // ignore
+            }
+          });
+        } else {
+          amp.gain.cancelScheduledValues(t);
+          amp.gain.setValueAtTime(Math.max(0.0001, amp.gain.value), t);
+          amp.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+        }
         oscs.forEach((o) => {
           try {
             o.stop(t + rel + 0.03);
@@ -2041,7 +2274,7 @@ export class NordAudioEngine {
           } catch {
             // ignore
           }
-        }, (rel + 0.1) * 1000);
+        }, (maxRel + 0.1) * 1000);
       },
     };
   }

@@ -20,7 +20,7 @@ import {
 import {
   buildRestoreArchiveBlob,
   createEmptyRestoreArchive,
-  inspectSingleTimbreFile,
+  inspectTimbreEntries,
   parseRestoreArchive,
 } from '../utils/restoreArchive';
 
@@ -179,7 +179,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     const added: RestoreEntry[] = [];
     for (const f of files) {
       const buf = await f.arrayBuffer();
-      added.push(inspectSingleTimbreFile(f.name, buf, preferredFolder));
+      added.push(...inspectTimbreEntries(f.name, buf, preferredFolder));
     }
 
     const updated: RestoreArchiveData = {
@@ -614,13 +614,20 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                           </td>
                           <td className="px-3 py-1.5 text-right">
                             <div className="flex justify-end gap-1.5">
-                              {entry.targetSection === 'synth' && (
+                              {(entry.targetSection === 'synth' ||
+                                entry.format === 'sf2' ||
+                                entry.format === 'sf3') && (
                                 <div className="flex items-center gap-0.5">
+                                  {(entry.format === 'sf2' || entry.format === 'sf3') && (
+                                    <span className="mr-0.5 text-[9px] font-semibold uppercase text-[#8891a0]">
+                                      Syn
+                                    </span>
+                                  )}
                                   {(['A', 'B', 'C'] as SynthLayerId[]).map((ch) => {
                                     const inChannel = synthChannelTimbres[ch].includes(entry.name);
                                     return (
                                       <button
-                                        key={ch}
+                                        key={`syn-${ch}`}
                                         type="button"
                                         onClick={() => {
                                           setTargetSynthCh(ch);
@@ -648,11 +655,18 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                   })}
                                 </div>
                               )}
-                              {entry.targetSection === 'piano' && (
+                              {(entry.targetSection === 'piano' ||
+                                entry.format === 'sf2' ||
+                                entry.format === 'sf3') && (
                                 <div className="flex items-center gap-0.5">
+                                  {(entry.format === 'sf2' || entry.format === 'sf3') && (
+                                    <span className="ml-1 mr-0.5 text-[9px] font-semibold uppercase text-[#8891a0]">
+                                      Pno
+                                    </span>
+                                  )}
                                   {(['A', 'B'] as PianoLayerId[]).map((ch) => (
                                     <button
-                                      key={ch}
+                                      key={`pno-${ch}`}
                                       type="button"
                                       onClick={() => {
                                         onApplyRestoreEntry(entry, undefined, ch);
@@ -670,7 +684,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                               )}
                               {entry.targetSection !== 'other' &&
                                 entry.targetSection !== 'synth' &&
-                                entry.targetSection !== 'piano' && (
+                                entry.targetSection !== 'piano' &&
+                                entry.format !== 'sf2' &&
+                                entry.format !== 'sf3' && (
                                   <button
                                     type="button"
                                     onClick={() => {

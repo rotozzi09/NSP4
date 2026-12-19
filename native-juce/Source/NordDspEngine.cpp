@@ -45,6 +45,12 @@ void NordDspEngine::prepare(double sampleRate, int maxBlockSize) {
 
     reverb_.prepare(spec);
 
+    const size_t bufCap = static_cast<size_t>(std::max(256, maxBlockSize));
+    sf2PianoL_.assign(bufCap, 0.0f);
+    sf2PianoR_.assign(bufCap, 0.0f);
+    sf2SynthL_.assign(bufCap, 0.0f);
+    sf2SynthR_.assign(bufCap, 0.0f);
+
     reset();
 }
 
@@ -52,7 +58,9 @@ void NordDspEngine::reset() {
     for (auto& v : voices_) {
         v = Voice {};
     }
+    sf2Pool_.reset();
     sustainPedalDown_ = false;
+    pitchBendRatio_ = 1.0f;
     arpHeldNotes_.fill(false);
     arpStepSamples_ = 0;
     arpCursor_ = 0;
@@ -62,6 +70,19 @@ void NordDspEngine::reset() {
     chorus_.reset();
     compressor_.reset();
     reverb_.reset();
+}
+
+void NordDspEngine::setSf2Target(Sf2SectionKind section,
+                                 std::shared_ptr<const Sf2Bank> bank,
+                                 int bankNum,
+                                 int presetNum) {
+    const size_t idx = static_cast<size_t>(section);
+    if (idx >= sf2Targets_.size())
+        return;
+    const juce::ScopedLock lock(sf2TargetLock_);
+    sf2Targets_[idx].bankPtr = std::move(bank);
+    sf2Targets_[idx].bankNum = bankNum;
+    sf2Targets_[idx].presetNum = presetNum;
 }
 
 Voice* NordDspEngine::allocateVoice(int midiNote) {
@@ -86,7 +107,7 @@ Voice* NordDspEngine::allocateVoice(int midiNote) {
     return quietest;
 }
 
-void NordDspEngine::noteOn(int midiNote, float velocity) {
+void NordDspEngine::noteOn(int midiNote, float velocity, const LiveParamsSnapshot& params) {
     auto* v = allocateVoice(midiNote);
     v->active = true;
     v->held = true;
@@ -103,6 +124,52 @@ void NordDspEngine::noteOn(int midiNote, float velocity) {
         v->synthFilterZ1 = 0.0f;
         v->synthFilterZ2 = 0.0f;
     }
+
+    if (params.pianoOn) {
+        if (params.pianoLayerA && audioSf2Targets_[0].bankPtr) {
+            sf2Pool_.triggerNote(Sf2SectionKind::PianoA,
+                                 audioSf2Targets_[0].bankPtr,
+                                 audioSf2Targets_[0].bankNum,
+                                 audioSf2Targets_[0].presetNum,
+                                 midiNote,
+                                 velocity);
+        }
+        if (params.pianoLayerB && audioSf2Targets_[1].bankPtr) {
+            sf2Pool_.triggerNote(Sf2SectionKind::PianoB,
+                                 audioSf2Targets_[1].bankPtr,
+                                 audioSf2Targets_[1].bankNum,
+                                 audioSf2Targets_[1].presetNum,
+                                 midiNote,
+                                 velocity);
+        }
+    }
+
+    if (params.synthOn) {
+        if (params.synthLayerA && params.synthSamplesA && audioSf2Targets_[2].bankPtr) {
+            sf2Pool_.triggerNote(Sf2SectionKind::SynthA,
+                                 audioSf2Targets_[2].bankPtr,
+                                 audioSf2Targets_[2].bankNum,
+                                 audioSf2Targets_[2].presetNum,
+                                 midiNote,
+                                 velocity);
+        }
+        if (params.synthLayerB && params.synthSamplesB && audioSf2Targets_[3].bankPtr) {
+            sf2Pool_.triggerNote(Sf2SectionKind::SynthB,
+                                 audioSf2Targets_[3].bankPtr,
+                                 audioSf2Targets_[3].bankNum,
+                                 audioSf2Targets_[3].presetNum,
+                                 midiNote,
+                                 velocity);
+        }
+        if (params.synthLayerC && params.synthSamplesC && audioSf2Targets_[4].bankPtr) {
+            sf2Pool_.triggerNote(Sf2SectionKind::SynthC,
+                                 audioSf2Targets_[4].bankPtr,
+                                 audioSf2Targets_[4].bankNum,
+                                 audioSf2Targets_[4].presetNum,
+                                 midiNote,
+                                 velocity);
+        }
+    }
 }
 
 void NordDspEngine::noteOff(int midiNote) {
@@ -115,13 +182,14 @@ void NordDspEngine::noteOff(int midiNote) {
             }
         }
     }
+    sf2Pool_.releaseNote(midiNote, sustainPedalDown_);
 }
 
 void NordDspEngine::handleMidiMessage(const juce::MidiMessage& msg) {
     if (msg.isNoteOn()) {
         const int note = std::clamp(msg.getNoteNumber(), 0, 127);
         arpHeldNotes_[static_cast<size_t>(note)] = true;
-        noteOn(note, msg.getFloatVelocity());
+        noteOn(note, msg.getFloatVelocity(), lastSnapshot_);
     } else if (msg.isNoteOff()) {
         const int note = std::clamp(msg.getNoteNumber(), 0, 127);
         arpHeldNotes_[static_cast<size_t>(note)] = false;
@@ -136,6 +204,10 @@ void NordDspEngine::handleMidiMessage(const juce::MidiMessage& msg) {
                 v.synthStage = 3;
             }
         }
+        sf2Pool_.releaseSustained();
+    } else if (msg.isPitchWheel()) {
+        const float norm = (static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
+        pitchBendRatio_ = std::pow(2.0f, (norm * 2.0f) / 12.0f);
     } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
         reset();
     }
@@ -174,7 +246,7 @@ void NordDspEngine::updateArpeggiator(int numSamples, const LiveParamsSnapshot& 
     if (count > 0) {
         const int nextNote = activeList[static_cast<size_t>(arpCursor_ % count)];
         arpCursor_ = (arpCursor_ + 1) % count;
-        noteOn(nextNote, 0.85f);
+        noteOn(nextNote, 0.85f, params);
         currentArpMidi_ = nextNote;
     }
 }
@@ -186,11 +258,67 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
     const int numChannels = buffer.getNumChannels();
     buffer.clear();
 
+    lastSnapshot_ = params;
+    {
+        const juce::ScopedTryLock trySf2(sf2TargetLock_);
+        if (trySf2.isLocked()) {
+            audioSf2Targets_ = sf2Targets_;
+        }
+    }
+
     for (const auto metadata : midiMessages) {
         handleMidiMessage(metadata.getMessage());
     }
 
     updateArpeggiator(numSamples, params);
+
+    const bool pianoSf2A = params.pianoLayerA && audioSf2Targets_[0].bankPtr != nullptr;
+    const bool pianoSf2B = params.pianoLayerB && audioSf2Targets_[1].bankPtr != nullptr;
+    const bool needPianoFallback = (params.pianoLayerA && !pianoSf2A) || (params.pianoLayerB && !pianoSf2B);
+    const float pianoFallbackLevel = (params.pianoLayerA && !pianoSf2A ? params.pianoLevelA : 0.0f) +
+                                     (params.pianoLayerB && !pianoSf2B ? params.pianoLevelB : 0.0f);
+
+    const bool synthSf2A = params.synthLayerA && params.synthSamplesA && audioSf2Targets_[2].bankPtr != nullptr;
+    const bool synthSf2B = params.synthLayerB && params.synthSamplesB && audioSf2Targets_[3].bankPtr != nullptr;
+    const bool synthSf2C = params.synthLayerC && params.synthSamplesC && audioSf2Targets_[4].bankPtr != nullptr;
+    const bool needSynthFallback = (params.synthLayerA && !synthSf2A) ||
+                                   (params.synthLayerB && !synthSf2B) ||
+                                   (params.synthLayerC && !synthSf2C);
+    const float synthFallbackLevel = (params.synthLayerA && !synthSf2A ? params.synthLevelA : 0.0f) +
+                                     (params.synthLayerB && !synthSf2B ? params.synthLevelB : 0.0f) +
+                                     (params.synthLayerC && !synthSf2C ? params.synthLevelC : 0.0f);
+
+    if (static_cast<size_t>(numSamples) > sf2PianoL_.size()) {
+        // Fallback safety only; prepare preallocates maxBlockSize
+        sf2PianoL_.resize(static_cast<size_t>(numSamples), 0.0f);
+        sf2PianoR_.resize(static_cast<size_t>(numSamples), 0.0f);
+        sf2SynthL_.resize(static_cast<size_t>(numSamples), 0.0f);
+        sf2SynthR_.resize(static_cast<size_t>(numSamples), 0.0f);
+    } else {
+        std::fill_n(sf2PianoL_.data(), numSamples, 0.0f);
+        std::fill_n(sf2PianoR_.data(), numSamples, 0.0f);
+        std::fill_n(sf2SynthL_.data(), numSamples, 0.0f);
+        std::fill_n(sf2SynthR_.data(), numSamples, 0.0f);
+    }
+
+    sf2Pool_.render(
+        sf2PianoL_.data(),
+        sf2PianoR_.data(),
+        sf2SynthL_.data(),
+        sf2SynthR_.data(),
+        numSamples,
+        sampleRate_,
+        pitchBendRatio_,
+        params.pianoOn && params.pianoLayerA ? params.pianoLevelA : 0.0f,
+        params.pianoOn && params.pianoLayerB ? params.pianoLevelB : 0.0f,
+        params.pianoBright,
+        params.pianoSoftRelease,
+        params.synthOn && params.synthLayerA ? params.synthLevelA : 0.0f,
+        params.synthOn && params.synthLayerB ? params.synthLevelB : 0.0f,
+        params.synthOn && params.synthLayerC ? params.synthLevelC : 0.0f,
+        params.cutoff,
+        params.attack,
+        params.release);
 
     float* outL = buffer.getWritePointer(0);
     float* outR = numChannels > 1 ? buffer.getWritePointer(1) : outL;
@@ -274,8 +402,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 }
             }
 
-            // --- 2. PIANO SECTION ---
-            if (params.pianoOn && v.pianoEnv > 0.0005f) {
+            // --- 2. PIANO SECTION (built-in synth fallback for active layers without SF2) ---
+            if (needPianoFallback && v.pianoEnv > 0.0005f) {
                 float pnoSum = 0.0f;
                 const float bright = 0.25f + params.pianoBright * 0.75f;
                 const bool isEp = (params.pianoCat == 2);
@@ -300,8 +428,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 v.pianoEnv = std::max(0.0f, v.pianoEnv - (v.pianoReleasing ? pianoRelRate : pianoDecayRate));
             }
 
-            // --- 3. SYNTH SECTION ---
-            if (params.synthOn) {
+            // --- 3. SYNTH SECTION (built-in synth fallback for active layers not using SF2) ---
+            if (needSynthFallback) {
                 if (v.synthStage == 1) {
                     v.synthEnv += synthAtkRate;
                     if (v.synthEnv >= 1.0f) {
@@ -391,9 +519,15 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
             orgR *= (0.78f - 0.22f * rotSin);
         }
 
-        float pnoMix = pianoSample * params.pianoLevel;
-        float mixL = orgL + pnoMix + synthSampleL * params.synthLevel;
-        float mixR = orgR + pnoMix + synthSampleR * params.synthLevel;
+        const float fbPnoGain = needPianoFallback ? pianoFallbackLevel : 0.0f;
+        const float fbSynGain = needSynthFallback ? synthFallbackLevel : 0.0f;
+        float pnoL = pianoSample * fbPnoGain + sf2PianoL_[static_cast<size_t>(s)];
+        float pnoR = pianoSample * fbPnoGain + sf2PianoR_[static_cast<size_t>(s)];
+        float synL = synthSampleL * fbSynGain + sf2SynthL_[static_cast<size_t>(s)];
+        float synR = synthSampleR * fbSynGain + sf2SynthR_[static_cast<size_t>(s)];
+
+        float mixL = orgL + pnoL + synL;
+        float mixR = orgR + pnoR + synR;
 
         // Layer Effects: Mod 1 (Tremolo / Auto-Pan / RingMod)
         mod1Phase_ += mod1Inc;

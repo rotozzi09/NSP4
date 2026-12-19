@@ -66,6 +66,8 @@ target_sources(NordStage4Native
         Source/NordState.h
         Source/NordDspEngine.h
         Source/NordDspEngine.cpp
+        Source/Sf2Engine.h
+        Source/Sf2Engine.cpp
         Source/PluginHostRack.h
         Source/PluginHostRack.cpp
         Source/PluginProcessor.h

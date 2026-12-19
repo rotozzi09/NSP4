@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NordState.h"
+#include "Sf2Engine.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 #include <array>
@@ -24,14 +25,28 @@ struct LiveParamsSnapshot {
 
     // Piano
     bool pianoOn = false;
+    bool pianoLayerA = true;
+    bool pianoLayerB = false;
     float pianoLevel = 0.72f;
+    float pianoLevelA = 0.72f;
+    float pianoLevelB = 0.72f;
     int pianoCat = 0;
     float pianoBright = 0.55f;
     bool stringRes = true;
+    bool pianoSoftRelease = false;
 
     // Synth
     bool synthOn = false;
+    bool synthLayerA = true;
+    bool synthLayerB = false;
+    bool synthLayerC = false;
     float synthLevel = 0.65f;
+    float synthLevelA = 0.65f;
+    float synthLevelB = 0.65f;
+    float synthLevelC = 0.65f;
+    bool synthSamplesA = false;
+    bool synthSamplesB = false;
+    bool synthSamplesC = false;
     int synthWave = 0;
     float cutoff = 0.65f;
     float resonance = 0.16f;
@@ -105,6 +120,11 @@ public:
     void prepare(double sampleRate, int maxBlockSize);
     void reset();
 
+    void setSf2Target(Sf2SectionKind section,
+                      std::shared_ptr<const Sf2Bank> bank,
+                      int bankNum,
+                      int presetNum);
+
     void handleMidiMessage(const juce::MidiMessage& msg);
     void process(juce::AudioBuffer<float>& buffer,
                  juce::MidiBuffer& midiMessages,
@@ -112,13 +132,22 @@ public:
 
 private:
     Voice* allocateVoice(int midiNote);
-    void noteOn(int midiNote, float velocity);
+    void noteOn(int midiNote, float velocity, const LiveParamsSnapshot& params);
     void noteOff(int midiNote);
     void updateArpeggiator(int numSamples, const LiveParamsSnapshot& params);
 
     double sampleRate_ = 44100.0;
     std::array<Voice, kMaxVoices> voices_ {};
     bool sustainPedalDown_ = false;
+    float pitchBendRatio_ = 1.0f;
+
+    // SoundFont 2 multi-layer sample targets & voice pool
+    juce::CriticalSection sf2TargetLock_;
+    std::array<Sf2LayerTarget, 5> sf2Targets_ {};
+    std::array<Sf2LayerTarget, 5> audioSf2Targets_ {};
+    Sf2VoicePool sf2Pool_;
+    std::vector<float> sf2PianoL_, sf2PianoR_, sf2SynthL_, sf2SynthR_;
+    LiveParamsSnapshot lastSnapshot_ {};
 
     // Rotary speaker LFO phase
     double rotaryLfoPhase_ = 0.0;

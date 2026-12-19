@@ -1,3 +1,4 @@
+import { extractSf2Info } from '../audio/sf2Parser';
 import { PianoCategory, RestoreArchiveData, RestoreEntry, TimbreFormat } from '../types/nord';
 
 export function inferPianoCategory(nameOrPath: string): PianoCategory {
@@ -133,6 +134,72 @@ function fileBaseName(path: string): string {
   return file.replace(/\.[^.]+$/, '');
 }
 
+function makeSf2SourceId(fileName: string, bytes: Uint8Array): string {
+  const headSlice = bytes.subarray(0, Math.min(4096, bytes.length));
+  const hash = crc32(headSlice).toString(16);
+  return `sf2-${fileBaseName(fileName).toLowerCase().replace(/[^a-z0-9]/g, '_')}-${bytes.length}-${hash}`;
+}
+
+function buildSf2RestoreEntries(options: {
+  idPrefix: string;
+  archivePath: string;
+  baseName: string;
+  format: TimbreFormat;
+  targetSection: RestoreEntry['targetSection'];
+  bytes: Uint8Array;
+  isAdded?: boolean;
+}): RestoreEntry[] {
+  const { idPrefix, archivePath, baseName, format, targetSection, bytes, isAdded } = options;
+  const info = extractSf2Info(bytes);
+  const sf2SourceId = makeSf2SourceId(archivePath, bytes);
+  const presets = info.presets;
+
+  if (presets.length <= 1) {
+    const preset = presets[0];
+    const internalName = preset?.name || info.bankName || '';
+    const normBase = baseName.toLowerCase().trim();
+    const normInternal = internalName.toLowerCase().trim();
+    const displayName = !normInternal
+      ? baseName
+      : normInternal.includes(normBase)
+      ? internalName
+      : normBase.includes(normInternal)
+      ? baseName
+      : `${baseName} · ${internalName}`;
+    return [
+      {
+        id: idPrefix,
+        archivePath,
+        name: displayName,
+        format,
+        targetSection,
+        sizeBytes: bytes.length,
+        isAdded,
+        rawBytes: bytes,
+        sf2SourceId,
+        sf2Bank: preset?.bank ?? 0,
+        sf2Preset: preset?.preset ?? 0,
+      },
+    ];
+  }
+
+  return presets.map((p, idx) => ({
+    id: `${idPrefix}-p${p.bank}-${p.preset}-${idx}`,
+    archivePath,
+    name: presets.length > 1 && p.name ? p.name : `${baseName} #${p.preset + 1}`,
+    format,
+    targetSection,
+    bank: `${String(p.bank).padStart(3, '0')}:${String(p.preset).padStart(3, '0')}`,
+    sizeBytes: bytes.length,
+    isAdded,
+    rawBytes: bytes,
+    sf2SourceId,
+    sf2Bank: p.bank,
+    sf2Preset: p.preset,
+    skipExport: idx > 0,
+  }));
+}
+
 /**
  * Parses a Nord Stage 4 Restore / Bundle (.ns4b / .ns4 / .ns4pbundle) PKZIP archive.
  * Nord archives use compression method 0 (ZIP_STORED), allowing exact zero-dependency reading
@@ -205,18 +272,30 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
     const zonesCount =
       format === 'sfz' && rawBytes ? countSfzRegions(decoder.decode(rawBytes)) : undefined;
 
-    entries.push({
-      id: `entry-${i}-${entryPath}`,
-      archivePath: entryPath,
-      name: fileBaseName(entryPath),
-      format,
-      targetSection,
-      bank: cbin.bank,
-      sizeBytes: uncompSize || compSize,
-      cbinTag: cbin.tag,
-      zonesCount,
-      rawBytes,
-    });
+    if ((format === 'sf2' || format === 'sf3') && rawBytes) {
+      const sf2Items = buildSf2RestoreEntries({
+        idPrefix: `entry-${i}-${entryPath}`,
+        archivePath: entryPath,
+        baseName: fileBaseName(entryPath),
+        format,
+        targetSection,
+        bytes: rawBytes,
+      });
+      entries.push(...sf2Items);
+    } else {
+      entries.push({
+        id: `entry-${i}-${entryPath}`,
+        archivePath: entryPath,
+        name: fileBaseName(entryPath),
+        format,
+        targetSection,
+        bank: cbin.bank,
+        sizeBytes: uncompSize || compSize,
+        cbinTag: cbin.tag,
+        zonesCount,
+        rawBytes,
+      });
+    }
   }
 
   return {
@@ -253,24 +332,22 @@ export function createEmptyRestoreArchive(): RestoreArchiveData {
   };
 }
 
-export function inspectSingleTimbreFile(
+export function inspectTimbreEntries(
   fileName: string,
   buffer: ArrayBuffer,
   preferredFolder?: 'Piano' | 'Sample' | 'Program'
-): RestoreEntry {
+): RestoreEntry[] {
   const bytes = new Uint8Array(buffer);
-  const { format, targetSection } = detectFormat(fileName);
+  const { format, targetSection: detectedSection } = detectFormat(fileName);
   const cbin = parseCbinTag(bytes);
   const decoder = new TextDecoder('utf-8', { fatal: false });
 
-  let displayName = fileBaseName(fileName);
-  let zonesCount: number | undefined;
-
-  if (format === 'sfz') {
-    zonesCount = countSfzRegions(decoder.decode(bytes));
-  } else if (format === 'sf2' || format === 'sf3') {
-    displayName = parseSoundFontName(bytes) || displayName;
-  }
+  const targetSection: RestoreEntry['targetSection'] =
+    preferredFolder === 'Sample' && (format === 'sf2' || format === 'sf3')
+      ? 'synth'
+      : preferredFolder === 'Piano' && (format === 'sf2' || format === 'sf3')
+      ? 'piano'
+      : detectedSection;
 
   const folder =
     preferredFolder ??
@@ -280,19 +357,53 @@ export function inspectSingleTimbreFile(
       ? 'Program/Bank G'
       : 'Sample/Custom');
 
-  return {
-    id: `added-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    archivePath: `${folder}/${fileName}`,
-    name: displayName,
-    format,
-    targetSection,
-    bank: cbin.bank,
-    sizeBytes: bytes.length,
-    cbinTag: cbin.tag,
-    zonesCount,
-    isAdded: true,
-    rawBytes: bytes,
-  };
+  const archivePath = `${folder}/${fileName}`;
+  const baseName = fileBaseName(fileName);
+  const idBase = `added-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  if (format === 'sf2' || format === 'sf3') {
+    return buildSf2RestoreEntries({
+      idPrefix: idBase,
+      archivePath,
+      baseName,
+      format,
+      targetSection,
+      bytes,
+      isAdded: true,
+    });
+  }
+
+  let displayName = baseName;
+  let zonesCount: number | undefined;
+  if (format === 'sfz') {
+    zonesCount = countSfzRegions(decoder.decode(bytes));
+  } else {
+    displayName = parseSoundFontName(bytes) || displayName;
+  }
+
+  return [
+    {
+      id: idBase,
+      archivePath,
+      name: displayName,
+      format,
+      targetSection,
+      bank: cbin.bank,
+      sizeBytes: bytes.length,
+      cbinTag: cbin.tag,
+      zonesCount,
+      isAdded: true,
+      rawBytes: bytes,
+    },
+  ];
+}
+
+export function inspectSingleTimbreFile(
+  fileName: string,
+  buffer: ArrayBuffer,
+  preferredFolder?: 'Piano' | 'Sample' | 'Program'
+): RestoreEntry {
+  return inspectTimbreEntries(fileName, buffer, preferredFolder)[0];
 }
 
 /**
@@ -301,7 +412,13 @@ export function inspectSingleTimbreFile(
  */
 export function buildRestoreArchiveBlob(archive: RestoreArchiveData): Blob {
   const encoder = new TextEncoder();
-  const validEntries = archive.entries.filter((e) => e.rawBytes && e.rawBytes.length >= 0);
+  const seenPaths = new Set<string>();
+  const validEntries = archive.entries.filter((e) => {
+    if (e.skipExport || !e.rawBytes || e.rawBytes.length < 0) return false;
+    if (seenPaths.has(e.archivePath)) return false;
+    seenPaths.add(e.archivePath);
+    return true;
+  });
 
   const hasMeta = validEntries.some((e) => e.archivePath.toLowerCase() === 'meta.xml');
   const entriesToWrite: Array<{ path: string; data: Uint8Array }> = validEntries.map((e) => ({

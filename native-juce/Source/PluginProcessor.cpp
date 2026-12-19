@@ -19,6 +19,19 @@ NordStage4Processor::NordStage4Processor()
     loadFactoryProgram(0);
 }
 
+NordStage4Processor::~NordStage4Processor() {
+    aliveFlag_->store(false);
+    std::vector<std::thread> toJoin;
+    {
+        const juce::ScopedLock lock(sf2WorkerLock_);
+        toJoin = std::move(sf2WorkerThreads_);
+    }
+    for (auto& t : toJoin) {
+        if (t.joinable())
+            t.join();
+    }
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createParameterLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
@@ -161,13 +174,27 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     }
 
     s.pianoOn = getB("pianoOn");
+    s.pianoLayerA = pianoLayerA_.load();
+    s.pianoLayerB = pianoLayerB_.load();
     s.pianoLevel = getF("pianoLevel");
+    s.pianoLevelA = pianoLevelA_.load();
+    s.pianoLevelB = pianoLevelB_.load();
     s.pianoCat = getI("pianoCat");
     s.pianoBright = getF("pianoBright");
     s.stringRes = getB("stringRes");
+    s.pianoSoftRelease = pianoSoftRelease_.load();
 
     s.synthOn = getB("synthOn");
+    s.synthLayerA = synthLayerA_.load();
+    s.synthLayerB = synthLayerB_.load();
+    s.synthLayerC = synthLayerC_.load();
     s.synthLevel = getF("synthLevel");
+    s.synthLevelA = synthLevelA_.load();
+    s.synthLevelB = synthLevelB_.load();
+    s.synthLevelC = synthLevelC_.load();
+    s.synthSamplesA = synthSamplesA_.load();
+    s.synthSamplesB = synthSamplesB_.load();
+    s.synthSamplesC = synthSamplesC_.load();
     s.synthWave = getI("synthWave");
     s.cutoff = getF("cutoff");
     s.resonance = getF("resonance");
@@ -342,6 +369,148 @@ void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
                 setParamNormalized(apvts_, key, f);
         }
     }
+
+    auto readBool = [&obj](const char* name, bool defVal) {
+        return obj->hasProperty(name) ? static_cast<bool>(obj->getProperty(name)) : defVal;
+    };
+    auto readFloat = [&obj](const char* name, float defVal) {
+        return obj->hasProperty(name) ? static_cast<float>(obj->getProperty(name)) : defVal;
+    };
+    auto readInt = [&obj](const char* name, int defVal) {
+        return obj->hasProperty(name) ? static_cast<int>(obj->getProperty(name)) : defVal;
+    };
+    auto readStr = [&obj](const char* name) -> std::string {
+        return obj->hasProperty(name) ? obj->getProperty(name).toString().toStdString() : std::string();
+    };
+
+    pianoLayerA_.store(readBool("pianoLayerA", true));
+    pianoLayerB_.store(readBool("pianoLayerB", false));
+    pianoLevelA_.store(readFloat("pianoLevelA", 0.72f));
+    pianoLevelB_.store(readFloat("pianoLevelB", 0.72f));
+    pianoSoftRelease_.store(readBool("pianoSoftRelease", false));
+
+    synthLayerA_.store(readBool("synthLayerA", true));
+    synthLayerB_.store(readBool("synthLayerB", false));
+    synthLayerC_.store(readBool("synthLayerC", false));
+    synthLevelA_.store(readFloat("synthLevelA", 0.65f));
+    synthLevelB_.store(readFloat("synthLevelB", 0.65f));
+    synthLevelC_.store(readFloat("synthLevelC", 0.65f));
+    synthSamplesA_.store(readBool("synthSamplesA", false));
+    synthSamplesB_.store(readBool("synthSamplesB", false));
+    synthSamplesC_.store(readBool("synthSamplesC", false));
+
+    {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        desiredSf2Slots_[0] = { readStr("pianoSf2IdA"), readInt("pianoSf2BankA", 0), readInt("pianoSf2PresetA", 0) };
+        desiredSf2Slots_[1] = { readStr("pianoSf2IdB"), readInt("pianoSf2BankB", 0), readInt("pianoSf2PresetB", 0) };
+        desiredSf2Slots_[2] = { readStr("synthSf2IdA"), readInt("synthSf2BankA", 0), readInt("synthSf2PresetA", 0) };
+        desiredSf2Slots_[3] = { readStr("synthSf2IdB"), readInt("synthSf2BankB", 0), readInt("synthSf2PresetB", 0) };
+        desiredSf2Slots_[4] = { readStr("synthSf2IdC"), readInt("synthSf2BankC", 0), readInt("synthSf2PresetC", 0) };
+    }
+    refreshSf2LayerBindings();
+}
+
+void NordStage4Processor::refreshSf2LayerBindings() {
+    std::array<DesiredSf2Assignment, 5> desiredCopy;
+    std::array<std::shared_ptr<const nord::Sf2Bank>, 5> resolvedBanks;
+    {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        desiredCopy = desiredSf2Slots_;
+        for (size_t i = 0; i < 5; ++i) {
+            if (!desiredCopy[i].sourceId.empty()) {
+                auto it = sf2Registry_.find(desiredCopy[i].sourceId);
+                if (it != sf2Registry_.end()) {
+                    resolvedBanks[i] = it->second;
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < 5; ++i) {
+        dspEngine_.setSf2Target(
+            static_cast<nord::Sf2SectionKind>(i),
+            std::move(resolvedBanks[i]),
+            desiredCopy[i].bank,
+            desiredCopy[i].preset);
+    }
+}
+
+void NordStage4Processor::sf2UploadBegin(const juce::String& sourceId, int totalBytes) {
+    const auto key = sourceId.toStdString();
+    if (key.empty()) return;
+
+    const juce::ScopedLock lock(sf2RegistryLock_);
+    if (sf2Registry_.find(key) != sf2Registry_.end())
+        return; // Already parsed and cached
+
+    juce::MemoryBlock mb;
+    if (totalBytes > 0 && totalBytes < 256 * 1024 * 1024) {
+        mb.ensureSize(static_cast<size_t>(totalBytes));
+        mb.setSize(0);
+    }
+    sf2PendingUploads_[key] = std::move(mb);
+}
+
+void NordStage4Processor::sf2UploadChunk(const juce::String& sourceId, const juce::String& base64Chunk) {
+    const auto key = sourceId.toStdString();
+    if (key.empty() || base64Chunk.isEmpty()) return;
+
+    juce::MemoryOutputStream decoded;
+    if (!juce::Base64::convertFromBase64(decoded, base64Chunk))
+        return;
+
+    const juce::ScopedLock lock(sf2RegistryLock_);
+    auto it = sf2PendingUploads_.find(key);
+    if (it != sf2PendingUploads_.end()) {
+        it->second.append(decoded.getData(), decoded.getDataSize());
+    }
+}
+
+void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
+    const auto key = sourceId.toStdString();
+    if (key.empty()) return;
+
+    juce::MemoryBlock rawData;
+    {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        if (sf2Registry_.find(key) != sf2Registry_.end()) {
+            sf2PendingUploads_.erase(key);
+            return;
+        }
+        auto it = sf2PendingUploads_.find(key);
+        if (it == sf2PendingUploads_.end() || it->second.getSize() < 24)
+            return;
+        rawData = std::move(it->second);
+        sf2PendingUploads_.erase(it);
+    }
+
+    auto alive = aliveFlag_;
+    const juce::ScopedLock wLock(sf2WorkerLock_);
+    // Join finished worker threads if any accumulated
+    for (auto it = sf2WorkerThreads_.begin(); it != sf2WorkerThreads_.end(); ) {
+        if (!it->joinable()) {
+            it = sf2WorkerThreads_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    sf2WorkerThreads_.emplace_back([this, alive, key, raw = std::move(rawData)]() {
+        auto bank = nord::Sf2Bank::parseFromMemory(key, raw.getData(), raw.getSize());
+        if (!alive->load() || !bank)
+            return;
+
+        {
+            const juce::ScopedLock lock(sf2RegistryLock_);
+            sf2Registry_[key] = std::move(bank);
+        }
+
+        juce::MessageManager::callAsync([this, alive]() {
+            if (!alive->load())
+                return;
+            refreshSf2LayerBindings();
+        });
+    });
 }
 
 void NordStage4Processor::setSustainPedal(bool down) {

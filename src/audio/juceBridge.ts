@@ -110,6 +110,61 @@ export const juceAudioBridge = {
     emitJuceEvent('panic'),
   sustain: (down: boolean) =>
     emitJuceEvent('sustain', { down }),
-  syncState: (params: Record<string, number | boolean>) =>
+  syncState: (params: Record<string, number | boolean | string>) =>
     emitJuceEvent('syncNordState', params),
+};
+
+const uploadedSf2Ids = new Set<string>();
+const inFlightSf2Uploads = new Map<string, Promise<void>>();
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export const juceSf2Bridge = {
+  ensureUploaded: (sourceId: string, bytes: Uint8Array): Promise<void> => {
+    if (!isJuceNativeRuntime() || !sourceId || bytes.length < 24) {
+      return Promise.resolve();
+    }
+    if (uploadedSf2Ids.has(sourceId)) {
+      return Promise.resolve();
+    }
+    const existing = inFlightSf2Uploads.get(sourceId);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async () => {
+      try {
+        emitJuceEvent('sf2UploadBegin', {
+          sourceId,
+          totalBytes: bytes.length,
+        });
+
+        const rawChunkSize = 384 * 1024;
+        for (let offset = 0; offset < bytes.length; offset += rawChunkSize) {
+          const end = Math.min(offset + rawChunkSize, bytes.length);
+          const b64 = uint8ToBase64(bytes.subarray(offset, end));
+          emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
+          if (offset % (rawChunkSize * 4) === 0 && offset > 0) {
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        emitJuceEvent('sf2UploadCommit', { sourceId });
+        uploadedSf2Ids.add(sourceId);
+      } finally {
+        inFlightSf2Uploads.delete(sourceId);
+      }
+    })();
+
+    inFlightSf2Uploads.set(sourceId, promise);
+    return promise;
+  },
 };

@@ -155,6 +155,20 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
         .withEventListener("syncNordState", [this](const juce::var& payload) {
             processorRef_.applyStateFromVar(payload);
         })
+        .withEventListener("sf2UploadBegin", [this](const juce::var& payload) {
+            const auto sourceId = payload.getProperty("sourceId", "").toString();
+            const int totalBytes = static_cast<int>(payload.getProperty("totalBytes", 0));
+            processorRef_.sf2UploadBegin(sourceId, totalBytes);
+        })
+        .withEventListener("sf2UploadChunk", [this](const juce::var& payload) {
+            const auto sourceId = payload.getProperty("sourceId", "").toString();
+            const auto b64 = payload.getProperty("b64", "").toString();
+            processorRef_.sf2UploadChunk(sourceId, b64);
+        })
+        .withEventListener("sf2UploadCommit", [this](const juce::var& payload) {
+            const auto sourceId = payload.getProperty("sourceId", "").toString();
+            processorRef_.sf2UploadCommit(sourceId);
+        })
         .withEventListener("setParam", [this](const juce::var& payload) {
             const auto id = payload.getProperty("id", "").toString();
             if (id.isEmpty()) return;

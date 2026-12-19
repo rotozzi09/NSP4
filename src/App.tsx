@@ -4,7 +4,7 @@ import {
   DEFAULT_NS4_MIDI_MAPPINGS,
   detectDefaultBackend,
 } from './audio/nativeBridge';
-import { isJuceNativeRuntime, juceAudioBridge } from './audio/juceBridge';
+import { isJuceNativeRuntime, juceAudioBridge, juceSf2Bridge } from './audio/juceBridge';
 import { nordEngine } from './audio/nordEngine';
 import { BayEffects } from './components/BayEffects';
 import { BayMaster } from './components/BayMaster';
@@ -209,11 +209,39 @@ function buildNativeParamsPayload(
   synth: SynthState,
   effects: EffectsState,
   master: MasterState,
-  outputGain: number
-): Record<string, number | boolean> {
+  outputGain: number,
+  sf2ByName: Map<string, RestoreEntry>
+): Record<string, number | boolean | string> {
   const activePiano = resolvePianoLayer(piano, piano.activeLayer ?? 'A');
+  const pianoACfg = resolvePianoLayer(piano, 'A');
+  const pianoBCfg = resolvePianoLayer(piano, 'B');
   const activeSynth = resolveSynthLayer(synth, synth.activeLayer ?? 'A');
+  const synthACfg = resolveSynthLayer(synth, 'A');
+  const synthBCfg = resolveSynthLayer(synth, 'B');
+  const synthCCfg = resolveSynthLayer(synth, 'C');
   const fxOn = effects.enabled;
+
+  const pnoSf2A =
+    piano.enabled && piano.layerA && pianoACfg.modelName
+      ? sf2ByName.get(pianoACfg.modelName)
+      : undefined;
+  const pnoSf2B =
+    piano.enabled && piano.layerB && pianoBCfg.modelName
+      ? sf2ByName.get(pianoBCfg.modelName)
+      : undefined;
+
+  const synSf2A =
+    synth.enabled && synth.layerA && synthACfg.samplesMode && synthACfg.presetName
+      ? sf2ByName.get(synthACfg.presetName)
+      : undefined;
+  const synSf2B =
+    synth.enabled && synth.layerB && synthBCfg.samplesMode && synthBCfg.presetName
+      ? sf2ByName.get(synthBCfg.presetName)
+      : undefined;
+  const synSf2C =
+    synth.enabled && synth.layerC && synthCCfg.samplesMode && synthCCfg.presetName
+      ? sf2ByName.get(synthCCfg.presetName)
+      : undefined;
 
   const organLevel = Math.min(
     1,
@@ -230,7 +258,7 @@ function buildNativeParamsPayload(
       (synth.layerC ? synth.levelC : 0)
   );
 
-  const payload: Record<string, number | boolean> = {
+  const payload: Record<string, number | boolean | string> = {
     masterLevel: Math.max(0, Math.min(1, master.masterLevel * outputGain)),
     bpm: Math.max(40, Math.min(220, master.bpm)),
 
@@ -243,13 +271,33 @@ function buildNativeParamsPayload(
     rotaryDrive: organ.rotaryDrive,
 
     pianoOn: piano.enabled && (piano.layerA || piano.layerB),
+    pianoLayerA: piano.layerA,
+    pianoLayerB: piano.layerB,
     pianoLevel,
+    pianoLevelA: piano.levelA,
+    pianoLevelB: piano.levelB,
     pianoCat: PIANO_CAT_IDX[activePiano.category] ?? 0,
     pianoBright: PIANO_BRIGHT_VAL[activePiano.timbre] ?? 0.55,
+    pianoSoftRelease: piano.softRelease,
     stringRes: piano.stringRes,
+    pianoSf2IdA: pnoSf2A?.sf2SourceId ?? '',
+    pianoSf2BankA: pnoSf2A?.sf2Bank ?? 0,
+    pianoSf2PresetA: pnoSf2A?.sf2Preset ?? 0,
+    pianoSf2IdB: pnoSf2B?.sf2SourceId ?? '',
+    pianoSf2BankB: pnoSf2B?.sf2Bank ?? 0,
+    pianoSf2PresetB: pnoSf2B?.sf2Preset ?? 0,
 
     synthOn: synth.enabled && (synth.layerA || synth.layerB || synth.layerC),
+    synthLayerA: synth.layerA,
+    synthLayerB: synth.layerB,
+    synthLayerC: synth.layerC,
     synthLevel,
+    synthLevelA: synth.levelA,
+    synthLevelB: synth.levelB,
+    synthLevelC: synth.levelC,
+    synthSamplesA: synthACfg.samplesMode ?? false,
+    synthSamplesB: synthBCfg.samplesMode ?? false,
+    synthSamplesC: synthCCfg.samplesMode ?? false,
     synthWave: SYNTH_WAVE_IDX[activeSynth.wave] ?? 0,
     cutoff: activeSynth.cutoff,
     resonance: activeSynth.resonance,
@@ -259,6 +307,15 @@ function buildNativeParamsPayload(
     release: activeSynth.release,
     unison: activeSynth.unison,
     arpOn: activeSynth.arpEnabled,
+    synthSf2IdA: synSf2A?.sf2SourceId ?? '',
+    synthSf2BankA: synSf2A?.sf2Bank ?? 0,
+    synthSf2PresetA: synSf2A?.sf2Preset ?? 0,
+    synthSf2IdB: synSf2B?.sf2SourceId ?? '',
+    synthSf2BankB: synSf2B?.sf2Bank ?? 0,
+    synthSf2PresetB: synSf2B?.sf2Preset ?? 0,
+    synthSf2IdC: synSf2C?.sf2SourceId ?? '',
+    synthSf2BankC: synSf2C?.sf2Bank ?? 0,
+    synthSf2PresetC: synSf2C?.sf2Preset ?? 0,
 
     mod1On: fxOn && effects.mod1.enabled,
     mod1Type: MOD1_TYPE_IDX[effects.mod1.type] ?? 1,
@@ -384,25 +441,47 @@ export default function App() {
     C: [],
   });
 
+  const sf2EntriesByName = useMemo(() => {
+    const map = new Map<string, RestoreEntry>();
+    for (const e of restoreArchive?.entries ?? []) {
+      if ((e.format === 'sf2' || e.format === 'sf3') && e.sf2SourceId && e.rawBytes) {
+        map.set(e.name, e);
+      }
+    }
+    return map;
+  }, [restoreArchive]);
+
   const importedPianos = useMemo<ImportedPianoOption[]>(() => {
     if (!restoreArchive) return [];
-    return restoreArchive.entries
-      .filter((e) => e.targetSection === 'piano')
-      .map((e) => ({
+    const seen = new Set<string>();
+    const list: ImportedPianoOption[] = [];
+    for (const e of restoreArchive.entries) {
+      if (e.targetSection !== 'piano' && e.format !== 'sf2' && e.format !== 'sf3') continue;
+      if (seen.has(e.name)) continue;
+      seen.add(e.name);
+      list.push({
         id: e.id,
         name: e.name,
         category: inferPianoCategory(`${e.archivePath} ${e.name}`),
-      }));
+      });
+    }
+    return list;
   }, [restoreArchive]);
 
   const importedSynthPresets = useMemo<ImportedSynthOption[]>(() => {
     if (!restoreArchive) return [];
-    return restoreArchive.entries
-      .filter((e) => e.targetSection === 'synth')
-      .map((e) => ({
+    const seen = new Set<string>();
+    const list: ImportedSynthOption[] = [];
+    for (const e of restoreArchive.entries) {
+      if (e.targetSection !== 'synth' && e.format !== 'sf2' && e.format !== 'sf3') continue;
+      if (seen.has(e.name)) continue;
+      seen.add(e.name);
+      list.push({
         id: e.id,
         name: e.name,
-      }));
+      });
+    }
+    return list;
   }, [restoreArchive]);
 
   const handleSetRestoreArchive = useCallback(
@@ -461,15 +540,42 @@ export default function App() {
   const qwertyPressedRef = useRef<Map<string, number>>(new Map());
   const lastFocusTimeRef = useRef<number>(0);
 
+  // Register imported SoundFont 2 (.sf2) banks in Web Audio & upload asynchronously to JUCE native engine
+  useEffect(() => {
+    const entries = restoreArchive?.entries ?? [];
+    nordEngine.syncSf2Entries(entries);
+    if (!isNativeHost) return;
+    const seenSources = new Set<string>();
+    entries.forEach((entry) => {
+      if (
+        (entry.format === 'sf2' || entry.format === 'sf3') &&
+        entry.sf2SourceId &&
+        entry.rawBytes &&
+        !seenSources.has(entry.sf2SourceId)
+      ) {
+        seenSources.add(entry.sf2SourceId);
+        void juceSf2Bridge.ensureUploaded(entry.sf2SourceId, entry.rawBytes);
+      }
+    });
+  }, [restoreArchive, isNativeHost]);
+
   // Sync audio engine with current panel state (Native JUCE C++ DSP -> VST3/AUv2 racks, or Web Audio preview)
   useEffect(() => {
     if (isNativeHost) {
       juceAudioBridge.syncState(
-        buildNativeParamsPayload(organ, piano, synth, effects, master, audioConfig.outputGain)
+        buildNativeParamsPayload(
+          organ,
+          piano,
+          synth,
+          effects,
+          master,
+          audioConfig.outputGain,
+          sf2EntriesByName
+        )
       );
       return;
     }
-  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain]);
+  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain, sf2EntriesByName]);
 
   useEffect(() => {
     if (!isNativeHost) return;
@@ -523,12 +629,21 @@ export default function App() {
   const unlockAudio = useCallback(async () => {
     if (isNativeHost) {
       juceAudioBridge.syncState(
-        buildNativeParamsPayload(organ, piano, synth, effects, master, audioConfig.outputGain)
+        buildNativeParamsPayload(
+          organ,
+          piano,
+          synth,
+          effects,
+          master,
+          audioConfig.outputGain,
+          sf2EntriesByName
+        )
       );
       setAudioActive(true);
       return;
     }
     await nordEngine.ensureStarted();
+    nordEngine.syncSf2Entries(restoreArchive?.entries ?? []);
     nordEngine.syncOrgan(organ);
     nordEngine.syncPiano(piano);
     nordEngine.syncSynth(synth);
@@ -537,7 +652,19 @@ export default function App() {
     nordEngine.syncZoneShifts(zoneShifts);
     nordEngine.syncMorph(morph);
     setAudioActive(true);
-  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain, zoneShifts, morph]);
+  }, [
+    isNativeHost,
+    organ,
+    piano,
+    synth,
+    effects,
+    master,
+    audioConfig.outputGain,
+    sf2EntriesByName,
+    restoreArchive,
+    zoneShifts,
+    morph,
+  ]);
 
   const handleNoteDown = useCallback(
     async (midi: number, velocity = 0.86) => {
@@ -1816,11 +1943,12 @@ export default function App() {
           synthLayer?: SynthLayerId,
           pianoLayer?: PianoLayerId
         ) => {
-          if (entry.targetSection === 'piano') {
+          const isSf2 = entry.format === 'sf2' || entry.format === 'sf3';
+          if (pianoLayer || (!synthLayer && entry.targetSection === 'piano')) {
             const targetCh = pianoLayer ?? piano.activeLayer ?? 'A';
             const cat = inferPianoCategory(`${entry.archivePath} ${entry.name}`);
             setPiano((p) => applyTimbreToPianoLayer(p, targetCh, cat, entry.name));
-          } else if (entry.targetSection === 'synth') {
+          } else if (synthLayer || entry.targetSection === 'synth' || isSf2) {
             const targetCh = synthLayer ?? synth.activeLayer ?? 'A';
             setSynthChannelTimbres((prev) => ({
               ...prev,

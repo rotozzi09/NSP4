@@ -394,6 +394,10 @@ export interface RestoreEntry {
   zonesCount?: number;
   isAdded?: boolean;
   rawBytes?: Uint8Array;
+  sf2SourceId?: string;
+  sf2Bank?: number;
+  sf2Preset?: number;
+  skipExport?: boolean;
 }
 
 export interface RestoreArchiveData {
