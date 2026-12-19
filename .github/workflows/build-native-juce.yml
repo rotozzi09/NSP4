@@ -28,7 +28,7 @@ jobs:
 
       - name: Build React Web UI and package webui.zip
         run: |
-          npm install
+          npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
           rm -rf dist/assets/aistudio
           if [ -d dist/assets/baked ]; then
@@ -79,13 +79,14 @@ jobs:
       - name: Build React Web UI and package webui.zip
         shell: bash
         run: |
-          npm install
+          npm install --no-audit --no-fund --legacy-peer-deps
           npm run build
           rm -rf dist/assets/aistudio
           if [ -d dist/assets/baked ]; then
             find dist/assets/baked -type f ! -name 'panel_sprites_nord.png' -delete
           fi
-          python -c "
+          PYTHON_BIN=$(command -v python3 || command -v python)
+          "$PYTHON_BIN" -c "
           import os, zipfile
           with zipfile.ZipFile('native-juce/webui.zip', 'w', zipfile.ZIP_DEFLATED) as zf:
               for root, _, files in os.walk('dist'):
