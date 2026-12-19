@@ -210,10 +210,12 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
 
 void NordStage4Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     dspEngine_.prepare(sampleRate, samplesPerBlock);
+    pluginHostRack_.prepare(sampleRate, samplesPerBlock);
 }
 
 void NordStage4Processor::releaseResources() {
     dspEngine_.reset();
+    pluginHostRack_.release();
 }
 
 bool NordStage4Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -226,6 +228,7 @@ void NordStage4Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     keyboardState_.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     const auto snapshot = readParamsSnapshot();
     dspEngine_.process(buffer, midiMessages, snapshot);
+    pluginHostRack_.process(buffer, midiMessages);
 }
 
 juce::AudioProcessorEditor* NordStage4Processor::createEditor() {
@@ -320,12 +323,24 @@ void NordStage4Processor::loadFactoryProgram(int index) {
 void NordStage4Processor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts_.copyState();
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
-    copyXmlToBinary(*xml, destData);
+    if (xml) {
+        if (auto rackXml = pluginHostRack_.saveStateToXml()) {
+            if (auto* existing = xml->getChildByName("VST3_RACK_STATE")) {
+                xml->removeChildElement(existing, true);
+            }
+            xml->addChildElement(rackXml.release());
+        }
+        copyXmlToBinary(*xml, destData);
+    }
 }
 
 void NordStage4Processor::setStateInformation(const void* data, int sizeInBytes) {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState && xmlState->hasTagName(apvts_.state.getType())) {
+        if (auto* rackXml = xmlState->getChildByName("VST3_RACK_STATE")) {
+            pluginHostRack_.restoreStateFromXml(*rackXml);
+            xmlState->removeChildElement(rackXml, true);
+        }
         apvts_.replaceState(juce::ValueTree::fromXml(*xmlState));
     }
 }

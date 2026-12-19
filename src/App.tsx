@@ -875,17 +875,17 @@ export default function App() {
       const scaler = scalerRef.current;
       if (chassis && bounds && scaler) {
         if (focusSection === 'palco') {
-          const perspPx = Math.max(1200, Math.round(4200 * clamped));
+          const perspPx = Math.max(1600, Math.round(5200 * clamped));
           const leftOffset = (chassis.offsetWidth * (clamped - 1)) / 2;
           scaler.style.left = `${leftOffset}px`;
           scaler.style.transformOrigin = '50% 0%';
-          scaler.style.transform = `perspective(${perspPx}px) rotateX(20deg) scale(${clamped})`;
+          scaler.style.transform = `perspective(${perspPx}px) rotateX(7deg) scale(${clamped})`;
         } else {
           scaler.style.left = '0px';
           scaler.style.transformOrigin = 'top left';
           scaler.style.transform = `scale(${clamped})`;
         }
-        const extraH = focusSection === 'palco' ? 355 : 0;
+        const extraH = focusSection === 'palco' ? 110 : 0;
         bounds.style.width = `${Math.ceil(chassis.offsetWidth * clamped)}px`;
         bounds.style.height = `${Math.ceil((chassis.offsetHeight + extraH) * clamped)}px`;
       }
@@ -897,12 +897,9 @@ export default function App() {
     const vp = viewportRef.current;
     const chassis = chassisRef.current;
     if (!vp || !chassis || !chassis.offsetWidth || !chassis.offsetHeight) return;
-    const padX = focusSection === 'palco' ? 96 : 40;
-    const padY =
-      focusSection === 'palco'
-        ? Math.min(Math.round(vp.clientHeight * 0.5), Math.max(248, Math.round(vp.clientHeight * 0.36)))
-        : 40;
-    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 355 : chassis.offsetHeight;
+    const padX = focusSection === 'palco' ? 44 : 40;
+    const padY = focusSection === 'palco' ? 128 : 40;
+    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 110 : chassis.offsetHeight;
     const scaleX = (vp.clientWidth - padX) / chassis.offsetWidth;
     const scaleY = (vp.clientHeight - padY) / totalHeight;
     applyZoom(Math.min(scaleX, scaleY, 1.0));
@@ -1087,9 +1084,6 @@ export default function App() {
       <header className="proto-toolbar">
         <div className="proto-title">
           <span className="proto-badge">NORD STAGE 4</span>
-          <span className="proto-sub">
-            {keybedMode === '73' ? 'COMPACT 73' : 'HA88'} · Teclado A–&apos; / Z,X / Space
-          </span>
         </div>
 
         <div className="proto-controls">

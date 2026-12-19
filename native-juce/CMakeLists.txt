@@ -66,6 +66,8 @@ target_sources(NordStage4Native
         Source/NordState.h
         Source/NordDspEngine.h
         Source/NordDspEngine.cpp
+        Source/PluginHostRack.h
+        Source/PluginHostRack.cpp
         Source/PluginProcessor.h
         Source/PluginProcessor.cpp
         Source/PluginEditor.h
@@ -77,8 +79,16 @@ target_compile_definitions(NordStage4Native
         JUCE_WEB_BROWSER=1
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_PLUGINHOST_VST3=1
         JUCE_MODAL_LOOPS_PERMITTED=1
 )
+
+if(APPLE)
+    target_compile_definitions(NordStage4Native
+        PUBLIC
+            JUCE_PLUGINHOST_AU=1
+    )
+endif()
 
 if(WIN32)
     target_compile_definitions(NordStage4Native

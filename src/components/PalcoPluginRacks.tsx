@@ -1,4 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  isJuceNativeRuntime,
+  juceVst3Host,
+  NativeVst3PluginItem,
+  NativeVst3RackState,
+  subscribeJuceEvent,
+} from '../audio/juceBridge';
 
 export type PluginCategory = 'Reverb' | 'Delay' | 'Synth' | 'EQ/Comp' | 'FX';
 
@@ -26,30 +33,9 @@ const LOCAL_STORAGE_SLOTS_KEY = 'nord_stage4_palco_slots';
 const CATEGORIES: PluginCategory[] = ['Reverb', 'Delay', 'Synth', 'EQ/Comp', 'FX'];
 
 const DEFAULT_SLOTS: PluginSlot[] = [
-  {
-    id: 1,
-    slotLabel: 'SLOT 1',
-    name: '',
-    category: 'FX',
-    isOn: true,
-    loaded: false,
-  },
-  {
-    id: 2,
-    slotLabel: 'SLOT 2',
-    name: '',
-    category: 'FX',
-    isOn: true,
-    loaded: false,
-  },
-  {
-    id: 3,
-    slotLabel: 'SLOT 3',
-    name: '',
-    category: 'FX',
-    isOn: true,
-    loaded: false,
-  },
+  { id: 1, slotLabel: 'SLOT 1', name: '', category: 'FX', isOn: true, loaded: false },
+  { id: 2, slotLabel: 'SLOT 2', name: '', category: 'FX', isOn: true, loaded: false },
+  { id: 3, slotLabel: 'SLOT 3', name: '', category: 'FX', isOn: true, loaded: false },
 ];
 
 const inferCategory = (fileName: string): PluginCategory => {
@@ -69,7 +55,25 @@ const inferCategory = (fileName: string): PluginCategory => {
   return 'FX';
 };
 
+const formatSampleRate = (sr: number): string => {
+  if (!sr || !Number.isFinite(sr)) return '48kHz';
+  const khz = sr / 1000;
+  return Number.isInteger(khz) ? `${khz}kHz` : `${khz.toFixed(1)}kHz`;
+};
+
+const shortFormatLabel = (fmt: string): string => {
+  if (/audiounit/i.test(fmt)) return 'AU';
+  if (/vst3/i.test(fmt)) return 'VST3';
+  return fmt || 'VST3';
+};
+
 export const PalcoPluginRacks: React.FC = () => {
+  const isNativeHost = useMemo(() => isJuceNativeRuntime(), []);
+
+  // Native JUCE 8 VST3/AU Rack state
+  const [nativeState, setNativeState] = useState<NativeVst3RackState | null>(null);
+
+  // Browser preview fallback state (localStorage)
   const [userLibrary, setUserLibrary] = useState<UserPluginItem[]>(() => {
     try {
       const stored = localStorage.getItem(LOCAL_STORAGE_LIB_KEY);
@@ -108,40 +112,52 @@ export const PalcoPluginRacks: React.FC = () => {
 
   const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
+  // Subscribe to native JUCE 8 host state updates
   useEffect(() => {
+    if (!isNativeHost) return;
+    const unsubscribe = subscribeJuceEvent<NativeVst3RackState>('vst3State', (payload) => {
+      if (payload && typeof payload === 'object') {
+        setNativeState(payload);
+      }
+    });
+    juceVst3Host.requestState();
+    return unsubscribe;
+  }, [isNativeHost]);
+
+  // Persist browser fallback state only when not running in native host
+  useEffect(() => {
+    if (isNativeHost) return;
     try {
       localStorage.setItem(LOCAL_STORAGE_SLOTS_KEY, JSON.stringify(slots));
     } catch {
       // ignore
     }
-  }, [slots]);
+  }, [isNativeHost, slots]);
 
   useEffect(() => {
+    if (isNativeHost) return;
     try {
       localStorage.setItem(LOCAL_STORAGE_LIB_KEY, JSON.stringify(userLibrary));
     } catch {
       // ignore
     }
-  }, [userLibrary]);
+  }, [isNativeHost, userLibrary]);
 
+  // Browser preview handlers
   const handleFileImport = (slotId: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     e.target.value = '';
     if (!files || files.length === 0) return;
 
-    const newItems: UserPluginItem[] = [];
-    const filesList = Array.from(files);
-    filesList.forEach((file, index) => {
+    const newItems: UserPluginItem[] = Array.from(files).map((file, index) => {
       const cleanName = file.name.replace(/\.[^/.]+$/, '').trim();
-      const category = inferCategory(file.name);
-      const item: UserPluginItem = {
+      return {
         id: `vst3-${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now()}-${index}`,
         name: cleanName,
         fileName: file.name,
-        category,
+        category: inferCategory(file.name),
         importedAt: Date.now(),
       };
-      newItems.push(item);
     });
 
     setUserLibrary((prev) => {
@@ -173,39 +189,31 @@ export const PalcoPluginRacks: React.FC = () => {
     setSlots((prev) => prev.map((s) => (s.id === slotId ? { ...s, ...patch } : s)));
   };
 
-  const togglePower = (slotId: number) => {
+  const togglePowerFallback = (slotId: number) => {
     setSlots((prev) =>
       prev.map((s) => (s.id === slotId ? { ...s, isOn: !s.isOn } : s))
     );
   };
 
-  const unloadSlot = (slotId: number) => {
+  const unloadSlotFallback = (slotId: number) => {
     setSlots((prev) =>
       prev.map((s) =>
-        s.id === slotId
-          ? {
-              ...s,
-              name: '',
-              fileName: undefined,
-              loaded: false,
-            }
-          : s
+        s.id === slotId ? { ...s, name: '', fileName: undefined, loaded: false } : s
       )
     );
   };
 
-  const cycleCategory = (slotId: number) => {
+  const cycleCategoryFallback = (slotId: number) => {
     setSlots((prev) =>
       prev.map((s) => {
         if (s.id !== slotId) return s;
         const idx = CATEGORIES.indexOf(s.category);
-        const nextCat = CATEGORIES[(idx + 1) % CATEGORIES.length];
-        return { ...s, category: nextCat };
+        return { ...s, category: CATEGORIES[(idx + 1) % CATEGORIES.length] };
       })
     );
   };
 
-  const clearLibrary = () => {
+  const clearLibraryFallback = () => {
     if (window.confirm('Deseja limpar todos os plugins VST3 importados da biblioteca?')) {
       setUserLibrary([]);
       setSlots(DEFAULT_SLOTS);
@@ -214,30 +222,293 @@ export const PalcoPluginRacks: React.FC = () => {
     }
   };
 
-  return (
-    <div className="palco-plugin-racks-container" role="region" aria-label="Racks de Efeitos VST3 de Palco">
-      <div className="palco-racks-topbar">
-        <div className="racks-title-block">
-          <span className="racks-badge">MODO PALCO · VST3 / AU RACKS</span>
-          <span className="racks-sub">
-            {userLibrary.length === 0
-              ? 'Importe seus plugins VST3 do seu computador para montar sua lista personalizada'
-              : `${userLibrary.length} VST3 importado${userLibrary.length > 1 ? 's' : ''} na sua biblioteca pessoal`}
-          </span>
+  // ===========================================================================
+  // NATIVE JUCE 8 VST3 / AU RACK VIEW (macOS & Windows)
+  // ===========================================================================
+  if (isNativeHost) {
+    const plugins: NativeVst3PluginItem[] = nativeState?.plugins ?? [];
+    const fxPlugins = plugins.filter((p) => !p.isInstrument);
+    const instPlugins = plugins.filter((p) => p.isInstrument);
+    const scanning = nativeState?.scanning ?? false;
+    const progressPct = Math.round((nativeState?.progress ?? 0) * 100);
+    const srLabel = formatSampleRate(nativeState?.sampleRate ?? 48000);
+    const nativeSlots =
+      nativeState?.slots && nativeState.slots.length === 3
+        ? nativeState.slots
+        : [0, 1, 2].map((i) => ({
+            id: i + 1,
+            slotLabel: `SLOT ${i + 1}`,
+            loaded: false,
+            identifier: '',
+            name: '',
+            format: '',
+            manufacturer: '',
+            category: 'FX',
+            isInstrument: false,
+            isOn: true,
+            loading: false,
+            editorOpen: false,
+            fileName: '',
+            error: '',
+          }));
+
+    return (
+      <div
+        className="palco-plugin-racks-container"
+        role="region"
+        aria-label="Host Nativo VST3 e AU de Palco"
+      >
+        <div className="palco-racks-topbar">
+          <div className="racks-title-block">
+            {scanning && (
+              <span className="racks-sub">
+                {`Escaneando (${progressPct}%): ${nativeState?.currentScanPlugin || 'Procurando plugins...'}`}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => juceVst3Host.scan(false)}
+              className="rack-scan-btn"
+              title="Escanear pastas oficiais de VST3 e AU do sistema"
+            >
+              {scanning ? `Escaneando ${progressPct}%` : plugins.length === 0 ? 'Escanear VST3/AU' : 'Atualizar Scan'}
+            </button>
+            {plugins.length > 0 && !scanning && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => juceVst3Host.scan(true)}
+                  className="text-[9.5px] text-[#93c5fd] hover:text-white transition-colors cursor-pointer"
+                  title="Refazer scan completo do zero"
+                >
+                  Re-escanear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => juceVst3Host.clearCache()}
+                  className="text-[9.5px] text-[#94a3b8] hover:text-[#f87171] transition-colors cursor-pointer"
+                  title="Limpar cache de plugins"
+                >
+                  Limpar
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        {userLibrary.length > 0 && (
+
+        {scanning && (
+          <div className="rack-scan-progress-wrap">
+            <div
+              className="rack-scan-progress-bar"
+              style={{ width: `${Math.max(4, progressPct)}%` }}
+            />
+          </div>
+        )}
+
+        <div className="palco-racks-grid">
+          {nativeSlots.map((slot, slotIndex) => {
+            const catClass = slot.category.toLowerCase().replace(/[^a-z]/g, '');
+            const fmtShort = shortFormatLabel(slot.format);
+            const activeLed = slot.isOn && slot.loaded && !slot.loading;
+
+            return (
+              <div
+                key={slot.id}
+                className={`plugin-rack-card ${!slot.isOn ? 'power-off' : ''} ${!slot.loaded ? 'empty-slot' : ''}`}
+              >
+                <div className="rack-top-bar">
+                  <div className="rack-corner-screw" aria-hidden="true" />
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`led sm ${
+                        slot.loading ? 'on amber' : activeLed ? 'on green' : ''
+                      }`}
+                    />
+                    <span className="rack-slot-num">{slot.slotLabel}</span>
+                    {slot.loaded ? (
+                      <>
+                        <span className={`rack-category-badge cat-${catClass}`}>
+                          {slot.category}
+                        </span>
+                        <span className="rack-format-badge">
+                          {fmtShort} · {slot.isInstrument ? 'INST' : 'FX'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="rack-category-badge cat-vazio">VAZIO</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => juceVst3Host.togglePower(slotIndex, !slot.isOn)}
+                      className={`rack-power-btn ${slot.isOn ? 'on' : 'off'}`}
+                      title={
+                        slot.isOn
+                          ? 'Colocar este slot em bypass (OFF)'
+                          : 'Ativar processamento de áudio deste slot (ON)'
+                      }
+                    >
+                      <span className="power-indicator" />
+                      {slot.isOn ? 'ON' : 'OFF'}
+                    </button>
+                    <div className="rack-corner-screw" aria-hidden="true" />
+                  </div>
+                </div>
+
+                <div className="rack-display-area">
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className={`rack-plugin-name ${!slot.loaded ? 'text-[#94a3b8] italic' : ''}`}
+                      title={slot.loaded ? `${slot.name} (${slot.manufacturer})` : 'Slot vazio'}
+                    >
+                      {slot.loading
+                        ? 'Carregando plugin...'
+                        : slot.loaded
+                        ? slot.name
+                        : 'Slot Vazio · Sem Plugin'}
+                    </div>
+                    <span className="rack-tech-info shrink-0">
+                      {slot.loading
+                        ? 'LOADING'
+                        : !slot.isOn
+                        ? 'BYPASS (OFF)'
+                        : slot.loaded
+                        ? `ACTIVE · ${srLabel} · ${fmtShort}`
+                        : 'STANDBY'}
+                    </span>
+                  </div>
+
+                  {slot.error ? (
+                    <div className="rack-error-text" title={slot.error}>
+                      ⚠ {slot.error}
+                    </div>
+                  ) : slot.loaded ? (
+                    <div className="rack-filename truncate" title={slot.fileName || slot.manufacturer}>
+                      {slot.manufacturer ? `${slot.manufacturer} · ` : ''}
+                      <span className="text-[#93c5fd] font-mono">{slot.fileName || fmtShort}</span>
+                    </div>
+                  ) : (
+                    <div className="rack-filename text-[#9ca3af]">
+                      Escolha da lista escaneada ou clique em &quot;+ Arquivo&quot;
+                    </div>
+                  )}
+
+                  <div className="rack-actions-row">
+                    <select
+                      value={slot.loaded ? slot.identifier : ''}
+                      disabled={slot.loading}
+                      onChange={(e) => {
+                        const identifier = e.target.value;
+                        if (identifier) {
+                          juceVst3Host.load(slotIndex, identifier);
+                        }
+                      }}
+                      className={`rack-select-input ${!slot.isOn ? 'opacity-60' : ''}`}
+                      title="Selecionar plugin VST3 ou AU instalado"
+                    >
+                      <option value="">
+                        {plugins.length === 0
+                          ? 'Clique em Escanear VST3/AU...'
+                          : 'Selecionar plugin VST3 / AU...'}
+                      </option>
+                      {fxPlugins.length > 0 && (
+                        <optgroup label={`Efeitos (${fxPlugins.length})`}>
+                          {fxPlugins.map((p) => (
+                            <option key={p.identifier} value={p.identifier}>
+                              {p.name} [{shortFormatLabel(p.format)}]
+                              {p.manufacturer ? ` — ${p.manufacturer}` : ''}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {instPlugins.length > 0 && (
+                        <optgroup label={`Instrumentos (${instPlugins.length})`}>
+                          {instPlugins.map((p) => (
+                            <option key={p.identifier} value={p.identifier}>
+                              {p.name} [{shortFormatLabel(p.format)}]
+                              {p.manufacturer ? ` — ${p.manufacturer}` : ''}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+
+                    {slot.loaded && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          slot.editorOpen
+                            ? juceVst3Host.closeEditor(slotIndex)
+                            : juceVst3Host.openEditor(slotIndex)
+                        }
+                        className={`rack-editor-btn ${slot.editorOpen ? 'open' : ''}`}
+                        title={
+                          slot.editorOpen
+                            ? 'Fechar janela nativa do plugin'
+                            : 'Abrir interface nativa do plugin VST3/AU'
+                        }
+                      >
+                        {slot.editorOpen ? 'Fechar UI' : 'Abrir UI'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={slot.loading}
+                      onClick={() => juceVst3Host.browseFile(slotIndex)}
+                      className="rack-import-btn"
+                      title="Procurar manualmente um arquivo .vst3 ou .component no computador"
+                    >
+                      + Arquivo
+                    </button>
+
+                    {slot.loaded && (
+                      <button
+                        type="button"
+                        onClick={() => juceVst3Host.unload(slotIndex)}
+                        className="rack-eject-btn"
+                        title="Ejetar plugin e liberar memória"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // ===========================================================================
+  // BROWSER PREVIEW FALLBACK (AI Studio)
+  // ===========================================================================
+  return (
+    <div
+      className="palco-plugin-racks-container"
+      role="region"
+      aria-label="Racks de Efeitos VST3 de Palco"
+    >
+      {userLibrary.length > 0 && (
+        <div className="palco-racks-topbar" style={{ justifyContent: 'flex-end' }}>
           <button
             type="button"
-            onClick={clearLibrary}
+            onClick={clearLibraryFallback}
             className="text-[9.5px] text-[#94a3b8] hover:text-[#f87171] transition-colors cursor-pointer"
             title="Limpar lista de VST3 importados"
           >
             Limpar Biblioteca ({userLibrary.length})
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* 3 Columns side-by-side: Slot 1, Slot 2, Slot 3 */}
       <div className="palco-racks-grid">
         {slots.map((slot) => {
           const activeLed = slot.isOn;
@@ -247,7 +518,6 @@ export const PalcoPluginRacks: React.FC = () => {
               key={slot.id}
               className={`plugin-rack-card ${!slot.isOn ? 'power-off' : ''} ${!slot.loaded ? 'empty-slot' : ''}`}
             >
-              {/* Rack Screw Accents + Top Status Header with On/Off Button */}
               <div className="rack-top-bar">
                 <div className="rack-corner-screw" aria-hidden="true" />
                 <div className="flex items-center gap-2">
@@ -256,22 +526,20 @@ export const PalcoPluginRacks: React.FC = () => {
                   {slot.loaded ? (
                     <button
                       type="button"
-                      onClick={() => cycleCategory(slot.id)}
+                      onClick={() => cycleCategoryFallback(slot.id)}
                       className={`rack-category-badge cat-${slot.category.toLowerCase().replace(/[^a-z]/g, '')}`}
                       title="Clique para alternar categoria do plugin"
                     >
                       {slot.category}
                     </button>
                   ) : (
-                    <span className="rack-category-badge cat-vazio">
-                      VAZIO
-                    </span>
+                    <span className="rack-category-badge cat-vazio">VAZIO</span>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => togglePower(slot.id)}
+                    onClick={() => togglePowerFallback(slot.id)}
                     className={`rack-power-btn ${slot.isOn ? 'on' : 'off'}`}
                     title={slot.isOn ? 'Desligar este card VST3' : 'Ligar este card VST3'}
                   >
@@ -282,7 +550,6 @@ export const PalcoPluginRacks: React.FC = () => {
                 </div>
               </div>
 
-              {/* Plugin OLED/LCD Display Area */}
               <div className="rack-display-area">
                 <div className="flex items-center justify-between">
                   <div
@@ -295,14 +562,15 @@ export const PalcoPluginRacks: React.FC = () => {
                     {!slot.isOn
                       ? 'DESLIGADO (OFF)'
                       : slot.loaded
-                      ? 'ACTIVE · 48kHz · VST3'
+                      ? 'PREVIEW · WEB'
                       : 'STANDBY'}
                   </span>
                 </div>
 
                 {slot.loaded && slot.fileName ? (
                   <div className="rack-filename truncate" title={slot.fileName}>
-                    Arquivo VST3: <span className="text-[#93c5fd] font-mono">{slot.fileName}</span>
+                    Arquivo VST3:{' '}
+                    <span className="text-[#93c5fd] font-mono">{slot.fileName}</span>
                   </div>
                 ) : (
                   <div className="rack-filename text-[#9ca3af]">
@@ -327,7 +595,11 @@ export const PalcoPluginRacks: React.FC = () => {
                       }
                     }}
                     className={`rack-select-input ${!slot.isOn ? 'opacity-50' : ''}`}
-                    title={userLibrary.length === 0 ? 'Nenhum VST3 importado ainda' : 'Selecionar da sua lista de VST3'}
+                    title={
+                      userLibrary.length === 0
+                        ? 'Nenhum VST3 importado ainda'
+                        : 'Selecionar da sua lista de VST3'
+                    }
                   >
                     <option value="" disabled>
                       {userLibrary.length === 0
@@ -363,7 +635,7 @@ export const PalcoPluginRacks: React.FC = () => {
                   {slot.loaded && (
                     <button
                       type="button"
-                      onClick={() => unloadSlot(slot.id)}
+                      onClick={() => unloadSlotFallback(slot.id)}
                       className="rack-eject-btn"
                       title="Ejetar plugin deste slot"
                     >

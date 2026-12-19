@@ -2,6 +2,7 @@
 
 #include "NordDspEngine.h"
 #include "NordState.h"
+#include "PluginHostRack.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -36,6 +37,7 @@ public:
 
     juce::AudioProcessorValueTreeState& getApvts() { return apvts_; }
     juce::MidiKeyboardState& getKeyboardState() { return keyboardState_; }
+    nord::PluginHostRack& getPluginHostRack() { return pluginHostRack_; }
     void loadFactoryProgram(int index);
 
 private:
@@ -45,6 +47,7 @@ private:
     juce::AudioProcessorValueTreeState apvts_;
     juce::MidiKeyboardState keyboardState_;
     nord::NordDspEngine dspEngine_;
+    nord::PluginHostRack pluginHostRack_;
     int currentProgramIndex_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NordStage4Processor)

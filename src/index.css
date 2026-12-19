@@ -246,15 +246,15 @@ body,
 
 .stage-bounds.on-palco-stand {
   transform: none;
-  margin: auto auto 0 !important;
+  margin: auto !important;
 }
 
 .stage-stand-structure {
   position: absolute;
-  top: 92%;
+  top: 94%;
   left: 0;
   width: 100%;
-  height: 360px;
+  height: 150px;
   pointer-events: none;
   z-index: -1;
 }
@@ -264,7 +264,7 @@ body,
   top: 0;
   left: 3%;
   width: 94%;
-  height: 28px;
+  height: 22px;
   background: linear-gradient(180deg, #2b303a 0%, #121418 100%);
   border-radius: 4px;
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.92);
@@ -272,9 +272,9 @@ body,
 
 .stand-leg {
   position: absolute;
-  top: 24px;
-  width: 34px;
-  height: 335px;
+  top: 18px;
+  width: 30px;
+  height: 126px;
   background: linear-gradient(90deg, #16191f 0%, #2e333d 50%, #111317 100%);
   box-shadow: 6px 18px 30px rgba(0, 0, 0, 0.85);
   border-radius: 4px;
@@ -282,22 +282,22 @@ body,
 
 .stand-leg.left {
   left: 18%;
-  transform: rotate(14deg);
+  transform: rotate(12deg);
   transform-origin: top center;
 }
 
 .stand-leg.right {
   right: 18%;
-  transform: rotate(-14deg);
+  transform: rotate(-12deg);
   transform-origin: top center;
 }
 
 .stand-shadow {
   position: absolute;
-  top: 318px;
+  top: 112px;
   left: 6%;
   width: 88%;
-  height: 84px;
+  height: 52px;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.45) 45%, transparent 75%);
 }
 
@@ -2768,4 +2768,86 @@ body,
   border-color: #ef4444;
   background: #7f1d1d;
   color: #ffffff;
+}
+
+.rack-scan-btn {
+  border-radius: 3px;
+  border: 1px solid #0ea5e9;
+  background: linear-gradient(180deg, #0369a1 0%, #075985 100%);
+  padding: 2px 9px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+
+.rack-scan-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
+  box-shadow: 0 0 8px rgba(14, 165, 233, 0.45);
+}
+
+.rack-scan-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.rack-editor-btn {
+  border-radius: 3px;
+  border: 1px solid #10b981;
+  background: #065f46;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ecfdf5;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+
+.rack-editor-btn:hover {
+  background: #059669;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
+}
+
+.rack-editor-btn.open {
+  border-color: #34d399;
+  background: #10b981;
+  color: #022c22;
+}
+
+.rack-format-badge {
+  border-radius: 2px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  padding: 0.5px 4px;
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #93c5fd;
+  white-space: nowrap;
+}
+
+.rack-scan-progress-wrap {
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: #1e293b;
+  overflow: hidden;
+}
+
+.rack-scan-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #0284c7 0%, #10b981 100%);
+  transition: width 0.18s ease-out;
+}
+
+.rack-error-text {
+  font-size: 9px;
+  color: #f87171;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

@@ -34,6 +34,12 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
     webBrowser_ = std::make_unique<juce::WebBrowserComponent>(createWebBrowserOptions());
     addAndMakeVisible(*webBrowser_);
 
+    processorRef_.getPluginHostRack().setStateCallback([this](const juce::var& state) {
+        if (webBrowser_) {
+            webBrowser_->emitEventIfBrowserIsVisible("vst3State", state);
+        }
+    });
+
     webBrowser_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "index.html");
 
     setResizable(true, true);
@@ -42,6 +48,7 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
 }
 
 NordStage4Editor::~NordStage4Editor() {
+    processorRef_.getPluginHostRack().setStateCallback(nullptr);
     webBrowser_.reset();
     const juce::ScopedLock lock(zipLock_);
     webUiZip_.reset();
@@ -148,6 +155,46 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
                 const float value = static_cast<float>(payload.getProperty("value", 0.0));
                 param->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, value));
             }
+        })
+        .withEventListener("vst3RequestState", [this](const juce::var&) {
+            if (webBrowser_) {
+                webBrowser_->emitEventIfBrowserIsVisible(
+                    "vst3State",
+                    processorRef_.getPluginHostRack().buildStateVar());
+            }
+        })
+        .withEventListener("vst3Scan", [this](const juce::var& payload) {
+            const bool rescan = static_cast<bool>(payload.getProperty("rescan", false));
+            processorRef_.getPluginHostRack().startScan(rescan);
+        })
+        .withEventListener("vst3ClearCache", [this](const juce::var&) {
+            processorRef_.getPluginHostRack().clearCache();
+        })
+        .withEventListener("vst3BrowseFile", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            processorRef_.getPluginHostRack().browseAndLoadFile(slotIndex);
+        })
+        .withEventListener("vst3Load", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            const auto identifier = payload.getProperty("identifier", "").toString();
+            processorRef_.getPluginHostRack().loadPluginByIdentifier(slotIndex, identifier);
+        })
+        .withEventListener("vst3Unload", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            processorRef_.getPluginHostRack().unloadSlot(slotIndex);
+        })
+        .withEventListener("vst3TogglePower", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            const bool isOn = static_cast<bool>(payload.getProperty("isOn", true));
+            processorRef_.getPluginHostRack().setSlotPower(slotIndex, isOn);
+        })
+        .withEventListener("vst3OpenEditor", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            processorRef_.getPluginHostRack().openSlotEditor(slotIndex);
+        })
+        .withEventListener("vst3CloseEditor", [this](const juce::var& payload) {
+            const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
+            processorRef_.getPluginHostRack().closeSlotEditor(slotIndex);
         });
 
    #if JUCE_WINDOWS
