@@ -22,9 +22,26 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(JUCE)
 
+set(WEB_UI_ZIP "${CMAKE_CURRENT_SOURCE_DIR}/webui.zip")
+if(NOT EXISTS "${WEB_UI_ZIP}")
+    message(FATAL_ERROR "Missing ${WEB_UI_ZIP}. Run 'npm run build' and package dist/ into native-juce/webui.zip first.")
+endif()
+
+juce_add_binary_data(NordWebUiData
+    NAMESPACE WebUiData
+    HEADER_NAME BinaryData.h
+    SOURCES "${WEB_UI_ZIP}"
+)
+set_target_properties(NordWebUiData PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+
 set(NORD_FORMATS Standalone VST3)
 if(APPLE)
     list(APPEND NORD_FORMATS AU)
+endif()
+
+set(NORD_WEBVIEW2_FLAG FALSE)
+if(WIN32)
+    set(NORD_WEBVIEW2_FLAG TRUE)
 endif()
 
 juce_add_plugin(NordStage4Native
@@ -34,6 +51,8 @@ juce_add_plugin(NordStage4Native
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     IS_MIDI_EFFECT              FALSE
+    NEEDS_WEB_BROWSER           TRUE
+    NEEDS_WEBVIEW2              ${NORD_WEBVIEW2_FLAG}
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD     FALSE
     PLUGIN_MANUFACTURER_CODE    "Ns4n"
@@ -47,8 +66,6 @@ target_sources(NordStage4Native
         Source/NordState.h
         Source/NordDspEngine.h
         Source/NordDspEngine.cpp
-        Source/NordLookAndFeel.h
-        Source/NordLookAndFeel.cpp
         Source/PluginProcessor.h
         Source/PluginProcessor.cpp
         Source/PluginEditor.h
@@ -57,14 +74,22 @@ target_sources(NordStage4Native
 
 target_compile_definitions(NordStage4Native
     PUBLIC
-        JUCE_WEB_BROWSER=0
+        JUCE_WEB_BROWSER=1
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_MODAL_LOOPS_PERMITTED=1
 )
 
+if(WIN32)
+    target_compile_definitions(NordStage4Native
+        PUBLIC
+            JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
+    )
+endif()
+
 target_link_libraries(NordStage4Native
     PRIVATE
+        NordWebUiData
         juce::juce_audio_utils
         juce::juce_dsp
         juce::juce_gui_basics

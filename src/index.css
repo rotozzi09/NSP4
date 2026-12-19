@@ -1716,8 +1716,8 @@ body,
 
 .oled-synth {
   width: 172px;
-  height: 86px;
-  padding: 4px 6px 3px;
+  height: 94px;
+  padding: 4px 6px 4px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1726,21 +1726,22 @@ body,
 .oled-synth-bar {
   background: #a9cbe6;
   color: #07090d;
-  font-size: 8.5px;
+  font-size: 8px;
   font-weight: 800;
   text-align: center;
-  letter-spacing: 0.06em;
-  padding: 1.5px 4px;
+  letter-spacing: 0.04em;
+  padding: 1.5px 5px;
   line-height: 1.1;
   border-radius: 1px;
+  white-space: nowrap;
 }
 
 .oled-synth-mid {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
-  padding: 2px 2px 0;
+  gap: 3px;
+  padding: 1px 1px 0;
 }
 
 .oled-synth-mid > div {
@@ -1753,7 +1754,7 @@ body,
 }
 
 .oled-synth-wave-name {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: #eef6ff;
   line-height: 1.15;
@@ -1763,7 +1764,7 @@ body,
 }
 
 .oled-synth-detune {
-  font-size: 7.8px;
+  font-size: 7.4px;
   color: #a9cbe8;
   white-space: nowrap;
   overflow: hidden;
@@ -1776,9 +1777,9 @@ body,
   grid-template-columns: repeat(3, 1fr);
   gap: 3px;
   text-align: center;
-  font-size: 7px;
+  font-size: 6.8px;
   line-height: 1.1;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
 }
 
 .oled-soft-tab {
@@ -2209,7 +2210,7 @@ body,
 
 .synth-pointer-svg {
   width: 172px;
-  height: 26px;
+  height: 18px;
   display: block;
 }
 

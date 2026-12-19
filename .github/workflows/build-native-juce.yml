@@ -1,9 +1,15 @@
 # Build workflow for Nord Stage 4 Native (macOS Universal & Windows x64)
+# Builds the real React/Vite UI first and embeds it directly into the JUCE 8 WebView plugin.
 name: Build Native Nord Stage 4 (Windows & macOS)
 
 on:
   push:
     paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'vite.config.ts'
       - 'native-juce/**'
       - '.github/workflows/build-native-juce.yml'
   workflow_dispatch:
@@ -14,6 +20,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build React Web UI and package webui.zip
+        run: |
+          npm install
+          npm run build
+          rm -rf dist/assets/aistudio
+          if [ -d dist/assets/baked ]; then
+            find dist/assets/baked -type f ! -name 'panel_sprites_nord.png' -delete
+          fi
+          python3 -c "
+          import os, zipfile
+          with zipfile.ZipFile('native-juce/webui.zip', 'w', zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk('dist'):
+                  for name in files:
+                      full = os.path.join(root, name)
+                      rel = os.path.relpath(full, 'dist').replace(os.sep, '/')
+                      zf.write(full, rel)
+          "
+          ls -lh native-juce/webui.zip
 
       - name: Configure CMake (macOS Universal Binary)
         run: cmake -S native-juce -B build-mac -G Xcode
@@ -41,8 +71,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build React Web UI and package webui.zip
+        shell: bash
+        run: |
+          npm install
+          npm run build
+          rm -rf dist/assets/aistudio
+          if [ -d dist/assets/baked ]; then
+            find dist/assets/baked -type f ! -name 'panel_sprites_nord.png' -delete
+          fi
+          python -c "
+          import os, zipfile
+          with zipfile.ZipFile('native-juce/webui.zip', 'w', zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk('dist'):
+                  for name in files:
+                      full = os.path.join(root, name)
+                      rel = os.path.relpath(full, 'dist').replace(os.sep, '/')
+                      zf.write(full, rel)
+          "
+          ls -lh native-juce/webui.zip
+
+      - name: Install Microsoft WebView2 SDK
+        shell: bash
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2210.55 -ExcludeVersion -OutputDirectory native-juce/packages
+
       - name: Configure CMake (Windows x64)
-        run: cmake -S native-juce -B build-win -G "Visual Studio 17 2022" -A x64
+        shell: bash
+        run: |
+          cmake -S native-juce -B build-win -G "Visual Studio 17 2022" -A x64 \
+            -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$(cygpath -w "$PWD/native-juce/packages")"
 
       - name: Build Standalone & VST3
         run: cmake --build build-win --config Release -j 4

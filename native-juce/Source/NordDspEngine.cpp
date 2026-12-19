@@ -354,8 +354,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
 
                     const float monoOsc = (oscL + oscR) * 0.5f;
                     const float hp = monoOsc - (1.0f - res) * v.synthFilterZ1 - v.synthFilterZ2;
-                    v.synthFilterZ1 += g * hp;
-                    v.synthFilterZ2 += g * v.synthFilterZ1;
+                    v.synthFilterZ1 = std::clamp(v.synthFilterZ1 + g * hp, -4.0f, 4.0f);
+                    v.synthFilterZ2 = std::clamp(v.synthFilterZ2 + g * v.synthFilterZ1, -4.0f, 4.0f);
                     const float filtered = v.synthFilterZ2;
 
                     const float stereoDiff = (oscL - oscR) * 0.5f;
@@ -364,8 +364,13 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 }
             }
 
-            if (!v.held && v.pianoEnv <= 0.0005f && v.synthEnv <= 0.0005f) {
+            const bool pianoActive = params.pianoOn && v.pianoEnv > 0.0005f;
+            const bool synthActive = params.synthOn && v.synthEnv > 0.0005f;
+            if (!v.held && !sustainPedalDown_ && !pianoActive && !synthActive) {
                 v.active = false;
+                v.pianoEnv = 0.0f;
+                v.synthEnv = 0.0f;
+                v.synthStage = 0;
             }
         }
 
