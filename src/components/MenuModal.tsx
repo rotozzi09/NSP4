@@ -19,16 +19,17 @@ import {
   NativeMidiPortInfo,
 } from '../audio/nativeBridge';
 import {
-  buildRestoreArchiveBlob,
+  buildRestoreArchiveBlobAsync,
   createEmptyRestoreArchive,
   getPianoTargetLayerForEntry,
   getTimbreCategoryMeta,
   inferTimbreCategoryFromEntry,
-  inspectTimbreEntries,
+  inspectTimbreFileLazy,
   isSupportedTimbreFileName,
   parseRestoreArchive,
   TIMBRE_CATEGORIES,
 } from '../utils/restoreArchive';
+import { timbreFileStore } from '../utils/timbreFileStore';
 
 type MenuTab = 'restore' | 'audio' | 'midi';
 type EntryFilter = 'all' | 'organ' | 'piano-a' | 'piano-b' | 'synth' | 'program' | 'added';
@@ -208,15 +209,25 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     }
 
     const meta = getTimbreCategoryMeta(selectedCategory);
-    setStatusMsg(`Importando ${validFiles.length} arquivo(s) para "${meta.label}" (${meta.routingHint})...`);
+    setStatusMsg(`Indexando ${validFiles.length} arquivo(s) em "${meta.label}" (${meta.routingHint})...`);
 
     const baseArchive = restoreArchive ?? createEmptyRestoreArchive();
     const added: RestoreEntry[] = [];
+    let failedCount = 0;
+
+    // Lazy header-only scan: never loads huge audio payloads into RAM during folder import!
     for (let i = 0; i < validFiles.length; i++) {
       const f = validFiles[i];
-      const buf = await f.arrayBuffer();
-      added.push(...inspectTimbreEntries(f.name, buf, selectedCategory));
-      if (validFiles.length > 6 && (i + 1) % 5 === 0) {
+      try {
+        const items = await inspectTimbreFileLazy(f, selectedCategory);
+        added.push(...items);
+      } catch {
+        failedCount++;
+      }
+      if ((i + 1) % 8 === 0 || i === validFiles.length - 1) {
+        setStatusMsg(
+          `Indexando "${meta.label}": ${i + 1}/${validFiles.length} arquivo(s)...`
+        );
         await new Promise((r) => window.setTimeout(r, 0));
       }
     }
@@ -238,9 +249,17 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         : 'synth'
     );
     const ignoredCount = rawFiles.length - validFiles.length;
+    const sf2Count = added.filter((item) => item.format === 'sf2').length;
+    const nordOnlyCount = added.filter((item) =>
+      ['npno', 'nsmp4', 'nsmp3', 'sfz', 'sf3'].includes(item.format)
+    ).length;
     setStatusMsg(
-      `${added.length} timbre(s) importado(s) em "${meta.label}" → ${meta.routingHint}` +
-        (ignoredCount > 0 ? ` (${ignoredCount} arquivo(s) ignorado(s)).` : '.')
+      `${added.length} timbre(s) em "${meta.label}" → ${meta.routingHint}` +
+        (sf2Count > 0 ? ` · ${sf2Count} SF2 PCM (áudio real sob demanda)` : '') +
+        (nordOnlyCount > 0 ? ` · ${nordOnlyCount} sem decoder PCM (usa motor interno)` : '') +
+        (ignoredCount > 0 ? ` · ${ignoredCount} ignorado(s)` : '') +
+        (failedCount > 0 ? ` · ${failedCount} erro(s)` : '') +
+        '.'
     );
   };
 
@@ -260,16 +279,21 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   const handleRemoveEntry = (id: string) => {
     if (!restoreArchive) return;
+    const target = restoreArchive.entries.find((item) => item.id === id);
     const nextEntries = restoreArchive.entries.filter((item) => item.id !== id);
+    if (target?.fileKey && !nextEntries.some((item) => item.fileKey === target.fileKey)) {
+      timbreFileStore.remove(target.fileKey);
+    }
     onSetRestoreArchive({
       ...restoreArchive,
       entries: nextEntries,
     });
   };
 
-  const handleExportRestore = () => {
+  const handleExportRestore = async () => {
     const target = restoreArchive ?? createEmptyRestoreArchive();
-    const blob = buildRestoreArchiveBlob(target);
+    setStatusMsg('Empacotando Restore (.ns4b)...');
+    const blob = await buildRestoreArchiveBlobAsync(target);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const baseName = target.fileName.replace(/\.[^.]+$/, '');
@@ -321,7 +345,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 p-4"
       onClick={onClose}
     >
       <div
@@ -693,6 +717,28 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                   {catMeta.label}
                                 </span>
                               )}
+                              {entry.format === 'sf2' ? (
+                                <span
+                                  className="ml-1.5 rounded bg-[#143d27] px-1.5 py-0.5 text-[9px] font-bold text-[#7df0a9]"
+                                  title="SoundFont 2 uncompressed PCM — reproduz samples reais"
+                                >
+                                  SF2 PCM
+                                </span>
+                              ) : entry.format === 'sf3' ? (
+                                <span
+                                  className="ml-1.5 rounded bg-[#4a2e10] px-1.5 py-0.5 text-[9px] font-bold text-[#f9c77f]"
+                                  title="SF3 usa compressão Ogg — sem decoder nativo no motor atual"
+                                >
+                                  SF3 Ogg
+                                </span>
+                              ) : ['npno', 'nsmp4', 'nsmp3', 'sfz'].includes(entry.format) ? (
+                                <span
+                                  className="ml-1.5 rounded bg-[#432318] px-1.5 py-0.5 text-[9px] font-bold text-[#ffb199]"
+                                  title="Formato proprietário Nord / sem decoder PCM — toca o motor sintetizado interno. Use .sf2 para samples reais."
+                                >
+                                  Sem PCM
+                                </span>
+                              ) : null}
                               {entry.bank && (
                                 <span className="ml-2 text-[10px] text-[#9aa3b2]">
                                   ({entry.bank})
@@ -718,7 +764,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                     onClick={() => {
                                       onApplyRestoreEntry(entry);
                                       setStatusMsg(
-                                        `Timbre "${entry.name}" carregado no Display O R (Organ).`
+                                        entry.format === 'sf2'
+                                          ? `Timbre "${entry.name}" enviado para O R (carregando PCM real...).`
+                                          : `Timbre "${entry.name}" carregado em O R (formato .${entry.format} sem decoder PCM — usando motor de órgão interno).`
                                       );
                                     }}
                                     className="rounded border border-[#a16207] bg-[#713f12] px-2 py-0.5 text-[10px] font-bold text-[#fde68a] hover:bg-[#854d0e]"
@@ -733,7 +781,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                     onClick={() => {
                                       onApplyRestoreEntry(entry, undefined, pianoTarget);
                                       setStatusMsg(
-                                        `Timbre "${entry.name}" carregado em P ${pianoTarget}.`
+                                        entry.format === 'sf2'
+                                          ? `Timbre "${entry.name}" enviado para P ${pianoTarget} (carregando PCM real...).`
+                                          : `Timbre "${entry.name}" carregado em P ${pianoTarget} (formato .${entry.format} é proprietário sem decoder PCM — usa motor interno; use .sf2 para samples reais).`
                                       );
                                     }}
                                     className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"

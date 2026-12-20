@@ -141,12 +141,12 @@ private:
     bool sustainPedalDown_ = false;
     float pitchBendRatio_ = 1.0f;
 
-    // SoundFont 2 multi-layer sample targets & voice pool
+    // SoundFont 2 multi-layer sample targets & voice pool (PianoA/B, SynthA/B/C, Organ)
     juce::CriticalSection sf2TargetLock_;
-    std::array<Sf2LayerTarget, 5> sf2Targets_ {};
-    std::array<Sf2LayerTarget, 5> audioSf2Targets_ {};
+    std::array<Sf2LayerTarget, 6> sf2Targets_ {};
+    std::array<Sf2LayerTarget, 6> audioSf2Targets_ {};
     Sf2VoicePool sf2Pool_;
-    std::vector<float> sf2PianoL_, sf2PianoR_, sf2SynthL_, sf2SynthR_;
+    std::vector<float> sf2OrganL_, sf2OrganR_, sf2PianoL_, sf2PianoR_, sf2SynthL_, sf2SynthR_;
     LiveParamsSnapshot lastSnapshot_ {};
 
     // Rotary speaker LFO phase

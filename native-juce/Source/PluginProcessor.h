@@ -8,10 +8,13 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 class NordStage4Processor : public juce::AudioProcessor {
 public:
@@ -50,6 +53,8 @@ public:
     void setSustainPedal(bool down);
 
     // SoundFont 2 chunked upload & registry
+    using Sf2StatusCallback = std::function<void(const juce::var&)>;
+    void setSf2StatusCallback(Sf2StatusCallback cb);
     void sf2UploadBegin(const juce::String& sourceId, int totalBytes);
     void sf2UploadChunk(const juce::String& sourceId, const juce::String& base64Chunk);
     void sf2UploadCommit(const juce::String& sourceId);
@@ -90,13 +95,26 @@ private:
     std::atomic<bool> synthSamplesC_ { false };
 
     // SF2 storage + async parser state (message thread + worker)
+    struct Sf2WorkerTask {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    static constexpr size_t kMaxCachedSf2Banks = 6;
+    void emitSf2Status(const std::string& sourceId, const char* status);
+    void touchSf2LruLocked(const std::string& key);
+    void evictSf2LruLocked(std::vector<std::string>& evictedOut);
+
+    juce::CriticalSection sf2StatusLock_;
+    Sf2StatusCallback sf2StatusCallback_;
     std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
     juce::CriticalSection sf2RegistryLock_;
     std::unordered_map<std::string, juce::MemoryBlock> sf2PendingUploads_;
+    std::unordered_set<std::string> sf2ParsingIds_;
     std::unordered_map<std::string, std::shared_ptr<const nord::Sf2Bank>> sf2Registry_;
-    std::array<DesiredSf2Assignment, 5> desiredSf2Slots_ {};
+    std::vector<std::string> sf2LruOrder_;
+    std::array<DesiredSf2Assignment, 6> desiredSf2Slots_ {};
     juce::CriticalSection sf2WorkerLock_;
-    std::vector<std::thread> sf2WorkerThreads_;
+    std::vector<Sf2WorkerTask> sf2WorkerThreads_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NordStage4Processor)
 };

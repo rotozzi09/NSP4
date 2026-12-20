@@ -39,6 +39,11 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
             webBrowser_->emitEventIfBrowserIsVisible("vst3State", state);
         }
     });
+    processorRef_.setSf2StatusCallback([this](const juce::var& status) {
+        if (webBrowser_) {
+            webBrowser_->emitEventIfBrowserIsVisible("sf2Status", status);
+        }
+    });
 
     webBrowser_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "index.html");
 
@@ -48,6 +53,7 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
 }
 
 NordStage4Editor::~NordStage4Editor() {
+    processorRef_.setSf2StatusCallback(nullptr);
     processorRef_.getPluginHostRack().setStateCallback(nullptr);
     webBrowser_.reset();
     const juce::ScopedLock lock(zipLock_);

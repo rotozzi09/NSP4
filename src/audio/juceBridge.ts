@@ -114,8 +114,24 @@ export const juceAudioBridge = {
     emitJuceEvent('syncNordState', params),
 };
 
-const uploadedSf2Ids = new Set<string>();
+const MAX_NATIVE_CACHED_SF2 = 6;
+const uploadedSf2Lru: string[] = [];
+const failedSf2Ids = new Set<string>();
 const inFlightSf2Uploads = new Map<string, Promise<void>>();
+let uploadQueueChain: Promise<void> = Promise.resolve();
+
+function removeFromLru(sourceId: string) {
+  const idx = uploadedSf2Lru.indexOf(sourceId);
+  if (idx >= 0) uploadedSf2Lru.splice(idx, 1);
+}
+
+function touchNativeUploaded(sourceId: string) {
+  removeFromLru(sourceId);
+  uploadedSf2Lru.push(sourceId);
+  while (uploadedSf2Lru.length > MAX_NATIVE_CACHED_SF2) {
+    uploadedSf2Lru.shift();
+  }
+}
 
 function uint8ToBase64(bytes: Uint8Array): string {
   const CHUNK = 0x8000;
@@ -127,12 +143,43 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+export interface NativeSf2StatusPayload {
+  sourceId: string;
+  status: 'loaded' | 'failed' | 'evicted' | 'missing';
+}
+
 export const juceSf2Bridge = {
+  isUploaded: (sourceId: string): boolean => uploadedSf2Lru.includes(sourceId),
+  isFailed: (sourceId: string): boolean => failedSf2Ids.has(sourceId),
+
+  handleNativeStatus: (payload: NativeSf2StatusPayload): 'retry' | 'none' => {
+    const { sourceId, status } = payload || {};
+    if (!sourceId) return 'none';
+    if (status === 'loaded') {
+      failedSf2Ids.delete(sourceId);
+      touchNativeUploaded(sourceId);
+      return 'none';
+    }
+    if (status === 'failed') {
+      removeFromLru(sourceId);
+      failedSf2Ids.add(sourceId);
+      return 'none';
+    }
+    if (status === 'evicted' || status === 'missing') {
+      removeFromLru(sourceId);
+      return status === 'missing' && !failedSf2Ids.has(sourceId) && !inFlightSf2Uploads.has(sourceId)
+        ? 'retry'
+        : 'none';
+    }
+    return 'none';
+  },
+
   ensureUploaded: (sourceId: string, bytes: Uint8Array): Promise<void> => {
-    if (!isJuceNativeRuntime() || !sourceId || bytes.length < 24) {
+    if (!isJuceNativeRuntime() || !sourceId || bytes.length < 24 || failedSf2Ids.has(sourceId)) {
       return Promise.resolve();
     }
-    if (uploadedSf2Ids.has(sourceId)) {
+    if (uploadedSf2Lru.includes(sourceId)) {
+      touchNativeUploaded(sourceId);
       return Promise.resolve();
     }
     const existing = inFlightSf2Uploads.get(sourceId);
@@ -140,31 +187,43 @@ export const juceSf2Bridge = {
       return existing;
     }
 
-    const promise = (async () => {
-      try {
-        emitJuceEvent('sf2UploadBegin', {
-          sourceId,
-          totalBytes: bytes.length,
-        });
+    const promise = uploadQueueChain
+      .catch(() => {})
+      .then(async () => {
+        if (uploadedSf2Lru.includes(sourceId) || failedSf2Ids.has(sourceId)) {
+          return;
+        }
+        try {
+          emitJuceEvent('sf2UploadBegin', {
+            sourceId,
+            totalBytes: bytes.length,
+          });
 
-        const rawChunkSize = 384 * 1024;
-        for (let offset = 0; offset < bytes.length; offset += rawChunkSize) {
-          const end = Math.min(offset + rawChunkSize, bytes.length);
-          const b64 = uint8ToBase64(bytes.subarray(offset, end));
-          emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
-          if (offset % (rawChunkSize * 4) === 0 && offset > 0) {
+          const rawChunkSize = 256 * 1024;
+          for (let offset = 0; offset < bytes.length; offset += rawChunkSize) {
+            const end = Math.min(offset + rawChunkSize, bytes.length);
+            const b64 = uint8ToBase64(bytes.subarray(offset, end));
+            emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
+            // Yield every chunk so WebView UI stays 100% responsive during large SF2 upload
             await new Promise((r) => setTimeout(r, 0));
           }
+
+          emitJuceEvent('sf2UploadCommit', { sourceId });
+          // Optimistically mark in LRU until native sf2Status confirms 'loaded' or 'failed'
+          touchNativeUploaded(sourceId);
+        } finally {
+          inFlightSf2Uploads.delete(sourceId);
         }
+      });
 
-        emitJuceEvent('sf2UploadCommit', { sourceId });
-        uploadedSf2Ids.add(sourceId);
-      } finally {
-        inFlightSf2Uploads.delete(sourceId);
-      }
-    })();
-
+    uploadQueueChain = promise;
     inFlightSf2Uploads.set(sourceId, promise);
     return promise;
+  },
+
+  resetCache: () => {
+    uploadedSf2Lru.length = 0;
+    failedSf2Ids.clear();
+    inFlightSf2Uploads.clear();
   },
 };

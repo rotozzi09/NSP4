@@ -631,10 +631,14 @@ export class NordAudioEngine {
   public syncSf2Entries(entries: RestoreEntry[]) {
     this.sf2EntriesByName.clear();
     for (const entry of entries) {
-      if ((entry.format === 'sf2' || entry.format === 'sf3') && entry.sf2SourceId && entry.rawBytes) {
+      if ((entry.format === 'sf2' || entry.format === 'sf3') && entry.sf2SourceId) {
         this.sf2EntriesByName.set(entry.name, entry);
       }
     }
+  }
+
+  public registerSf2Bytes(sourceId: string, bytes: Uint8Array) {
+    return sf2Store.register(sourceId, bytes);
   }
 
   public syncZoneShifts(shifts: { org: number; pno: number; syn: number }) {
@@ -1671,10 +1675,12 @@ export class NordAudioEngine {
       lfoCtrlGain?: GainNode | null;
     }
   ): Sf2SourceHandle[] | null {
-    if (!sf2Entry.sf2SourceId || !sf2Entry.rawBytes) return null;
+    if (!sf2Entry.sf2SourceId) return null;
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const bank = sf2Store.register(sf2Entry.sf2SourceId, sf2Entry.rawBytes);
+    const bank =
+      sf2Store.getBank(sf2Entry.sf2SourceId) ??
+      (sf2Entry.rawBytes ? sf2Store.register(sf2Entry.sf2SourceId, sf2Entry.rawBytes) : null);
     if (!bank || bank.isCompressedSf3) return null;
 
     const vel127 = Math.max(1, Math.min(127, Math.round(velocity * 127)));

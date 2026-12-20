@@ -62,14 +62,14 @@ public:
                                                           size_t sizeBytes);
 
     const std::string& getSourceId() const { return sourceId_; }
-    const std::vector<float>& getSamples() const { return samples_; }
+    const std::vector<int16_t>& getSamples() const { return samples_; }
     const Sf2Preset* findPreset(int bank, int preset) const;
     bool empty() const { return presets_.empty() || samples_.empty(); }
 
 private:
     std::string sourceId_;
     std::string bankName_;
-    std::vector<float> samples_;
+    std::vector<int16_t> samples_;
     std::vector<Sf2SampleHeader> sampleHeaders_;
     std::vector<Sf2Preset> presets_;
 };
@@ -85,7 +85,8 @@ enum class Sf2SectionKind : int {
     PianoB = 1,
     SynthA = 2,
     SynthB = 3,
-    SynthC = 4
+    SynthC = 4,
+    Organ = 5
 };
 
 struct Sf2Voice {
@@ -124,13 +125,16 @@ public:
     void releaseNote(int midiNote, bool sustainDown);
     void releaseSustained();
 
-    void render(float* pianoOutL,
+    void render(float* organOutL,
+                float* organOutR,
+                float* pianoOutL,
                 float* pianoOutR,
                 float* synthOutL,
                 float* synthOutR,
                 int numSamples,
                 double hostSampleRate,
                 float pitchBendRatio,
+                float organLevel,
                 float pianoLevelA,
                 float pianoLevelB,
                 float pianoBright,

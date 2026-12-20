@@ -1,4 +1,5 @@
-import { extractSf2Info } from '../audio/sf2Parser';
+import { extractSf2Info, extractSf2InfoFromFile } from '../audio/sf2Parser';
+import { timbreFileStore } from './timbreFileStore';
 import {
   PianoCategory,
   PianoLayerId,
@@ -602,6 +603,163 @@ export function inspectSingleTimbreFile(
   selectedCategory?: TimbreCategory
 ): RestoreEntry {
   return inspectTimbreEntries(fileName, buffer, selectedCategory)[0];
+}
+
+/**
+ * Zero-RAM lazy file inspector for folder/file imports.
+ * Registers the OS File handle in timbreFileStore and reads ONLY small header slices
+ * so importing hundreds of large .sf2/.npno files never crashes the app.
+ */
+export async function inspectTimbreFileLazy(
+  file: File,
+  selectedCategory?: TimbreCategory
+): Promise<RestoreEntry[]> {
+  const fileName = file.name;
+  const { format, targetSection: detectedSection } = detectFormat(fileName);
+  const baseName = fileBaseName(fileName);
+  const meta = selectedCategory ? getTimbreCategoryMeta(selectedCategory) : undefined;
+  const targetSection: RestoreEntry['targetSection'] =
+    format === 'ns4p'
+      ? 'program'
+      : meta
+      ? meta.targetSection
+      : detectedSection;
+
+  const timbreCategory: TimbreCategory | undefined =
+    targetSection === 'program' || targetSection === 'other'
+      ? undefined
+      : selectedCategory ??
+        inferTimbreCategoryFromEntry({
+          archivePath: fileName,
+          name: baseName,
+          targetSection,
+        });
+
+  const folder =
+    format === 'ns4p'
+      ? 'Program/Bank G'
+      : meta
+      ? meta.folder
+      : format === 'npno' || format === 'sf2' || format === 'sf3'
+      ? 'Piano/Pianos Acusticos'
+      : 'Sample/Synth_Lead';
+
+  const archivePath = `${folder}/${fileName}`;
+  const idBase = `added-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  if (format === 'sf2' || format === 'sf3') {
+    const sf2SourceId = `sf2-${baseName.toLowerCase().replace(/[^a-z0-9]/g, '_')}-${file.size}-${Math.abs(file.lastModified % 1000000)}`;
+    timbreFileStore.registerFile(sf2SourceId, file);
+
+    let info: { bankName?: string; presets: Array<{ bank: number; preset: number; name: string }>; isCompressedSf3: boolean } = {
+      presets: [],
+      isCompressedSf3: format === 'sf3',
+    };
+    try {
+      info = await extractSf2InfoFromFile(file);
+    } catch {
+      // Keep single entry fallback even if header scan fails
+    }
+
+    const effectiveFormat: TimbreFormat = info.isCompressedSf3 ? 'sf3' : format;
+    const presets = info.presets;
+    if (presets.length <= 1) {
+      const preset = presets[0];
+      const internalName = preset?.name || info.bankName || '';
+      const normBase = baseName.toLowerCase().trim();
+      const normInternal = internalName.toLowerCase().trim();
+      const displayName = !normInternal
+        ? baseName
+        : normInternal.includes(normBase)
+        ? internalName
+        : normBase.includes(normInternal)
+        ? baseName
+        : `${baseName} · ${internalName}`;
+      return [
+        {
+          id: idBase,
+          archivePath,
+          name: displayName,
+          format: effectiveFormat,
+          targetSection,
+          timbreCategory,
+          sizeBytes: file.size,
+          isAdded: true,
+          fileKey: sf2SourceId,
+          sf2SourceId,
+          sf2Bank: preset?.bank ?? 0,
+          sf2Preset: preset?.preset ?? 0,
+        },
+      ];
+    }
+
+    return presets.map((p, idx) => ({
+      id: `${idBase}-p${p.bank}-${p.preset}-${idx}`,
+      archivePath,
+      name: p.name || `${baseName} #${p.preset + 1}`,
+      format: effectiveFormat,
+      targetSection,
+      timbreCategory,
+      bank: `${String(p.bank).padStart(3, '0')}:${String(p.preset).padStart(3, '0')}`,
+      sizeBytes: file.size,
+      isAdded: true,
+      fileKey: sf2SourceId,
+      sf2SourceId,
+      sf2Bank: p.bank,
+      sf2Preset: p.preset,
+      skipExport: idx > 0,
+    }));
+  }
+
+  // Non-SF2 files: read only small header slice (256 bytes) for CBIN tags
+  const fileKey = `file-${idBase}`;
+  timbreFileStore.registerFile(fileKey, file);
+  let cbin: { tag?: string; bank?: string } = {};
+  let zonesCount: number | undefined;
+  try {
+    if (format === 'sfz' && file.size < 2 * 1024 * 1024) {
+      const text = await file.text();
+      zonesCount = countSfzRegions(text);
+    } else {
+      const headBuf = await file.slice(0, 256).arrayBuffer();
+      cbin = parseCbinTag(new Uint8Array(headBuf));
+    }
+  } catch {
+    // keep defaults
+  }
+
+  return [
+    {
+      id: idBase,
+      archivePath,
+      name: baseName,
+      format,
+      targetSection,
+      timbreCategory,
+      bank: cbin.bank,
+      sizeBytes: file.size,
+      cbinTag: cbin.tag,
+      zonesCount,
+      isAdded: true,
+      fileKey,
+    },
+  ];
+}
+
+export async function buildRestoreArchiveBlobAsync(archive: RestoreArchiveData): Promise<Blob> {
+  const hydratedEntries: RestoreEntry[] = [];
+  for (const e of archive.entries) {
+    if (e.skipExport) continue;
+    if (e.rawBytes) {
+      hydratedEntries.push(e);
+    } else {
+      const bytes = await timbreFileStore.readBytesForEntry(e);
+      if (bytes) {
+        hydratedEntries.push({ ...e, rawBytes: bytes });
+      }
+    }
+  }
+  return buildRestoreArchiveBlob({ ...archive, entries: hydratedEntries });
 }
 
 /**

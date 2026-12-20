@@ -379,9 +379,7 @@ body,
   position: absolute;
   width: 224px;
   transform: translateY(-100%);
-  background: rgba(58, 62, 70, 0.94);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: rgba(34, 37, 44, 0.97);
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 11px;
   padding: 7px 8px 9px;
@@ -541,6 +539,8 @@ body,
   min-width: max-content;
   transform-origin: top left;
   backface-visibility: hidden;
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 /* ==========================================================================

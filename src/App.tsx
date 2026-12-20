@@ -4,7 +4,13 @@ import {
   DEFAULT_NS4_MIDI_MAPPINGS,
   detectDefaultBackend,
 } from './audio/nativeBridge';
-import { isJuceNativeRuntime, juceAudioBridge, juceSf2Bridge } from './audio/juceBridge';
+import {
+  isJuceNativeRuntime,
+  juceAudioBridge,
+  juceSf2Bridge,
+  NativeSf2StatusPayload,
+  subscribeJuceEvent,
+} from './audio/juceBridge';
 import { nordEngine } from './audio/nordEngine';
 import { BayEffects } from './components/BayEffects';
 import { BayMaster } from './components/BayMaster';
@@ -34,6 +40,7 @@ import {
   SynthState,
 } from './types/nord';
 import { getPianoTargetLayerForEntry, inferPianoCategory } from './utils/restoreArchive';
+import { timbreFileStore } from './utils/timbreFileStore';
 import {
   applyTimbreToPianoLayer,
   patchPianoState,
@@ -221,6 +228,11 @@ function buildNativeParamsPayload(
   const synthCCfg = resolveSynthLayer(synth, 'C');
   const fxOn = effects.enabled;
 
+  const orgSf2 =
+    organ.enabled && (organ.layerA || organ.layerB) && organ.presetName
+      ? sf2ByName.get(organ.presetName)
+      : undefined;
+
   const pnoSf2A =
     piano.enabled && piano.layerA && pianoACfg.modelName
       ? sf2ByName.get(pianoACfg.modelName)
@@ -269,6 +281,9 @@ function buildNativeParamsPayload(
     rotaryOn: organ.rotaryOn,
     rotarySpeed: ROTARY_SPEED_IDX[organ.rotarySpeed] ?? 1,
     rotaryDrive: organ.rotaryDrive,
+    organSf2Id: orgSf2?.sf2SourceId ?? '',
+    organSf2Bank: orgSf2?.sf2Bank ?? 0,
+    organSf2Preset: orgSf2?.sf2Preset ?? 0,
 
     pianoOn: piano.enabled && (piano.layerA || piano.layerB),
     pianoLayerA: piano.layerA,
@@ -444,7 +459,7 @@ export default function App() {
   const sf2EntriesByName = useMemo(() => {
     const map = new Map<string, RestoreEntry>();
     for (const e of restoreArchive?.entries ?? []) {
-      if ((e.format === 'sf2' || e.format === 'sf3') && e.sf2SourceId && e.rawBytes) {
+      if ((e.format === 'sf2' || e.format === 'sf3') && e.sf2SourceId) {
         map.set(e.name, e);
       }
     }
@@ -592,28 +607,78 @@ export default function App() {
   const qwertyPressedRef = useRef<Map<string, number>>(new Map());
   const lastFocusTimeRef = useRef<number>(0);
 
-  // Register imported SoundFont 2 (.sf2) banks in Web Audio & upload asynchronously to JUCE native engine
+  // Keep Web Audio SF2 metadata map in sync (zero RAM cost!)
   useEffect(() => {
-    const entries = restoreArchive?.entries ?? [];
-    nordEngine.syncSf2Entries(entries);
+    nordEngine.syncSf2Entries(restoreArchive?.entries ?? []);
+  }, [restoreArchive]);
+
+  const [sf2RetryTick, setSf2RetryTick] = useState(0);
+
+  // Listen to native C++ SF2 parse/eviction/missing status events so JS and C++ caches never desync
+  useEffect(() => {
     if (!isNativeHost) return;
-    const seenSources = new Set<string>();
-    entries.forEach((entry) => {
-      if (
-        (entry.format === 'sf2' || entry.format === 'sf3') &&
-        entry.sf2SourceId &&
-        entry.rawBytes &&
-        !seenSources.has(entry.sf2SourceId)
-      ) {
-        seenSources.add(entry.sf2SourceId);
-        void juceSf2Bridge.ensureUploaded(entry.sf2SourceId, entry.rawBytes);
+    return subscribeJuceEvent<NativeSf2StatusPayload>('sf2Status', (payload) => {
+      const action = juceSf2Bridge.handleNativeStatus(payload);
+      if (action === 'retry') {
+        setSf2RetryTick((n) => n + 1);
       }
     });
-  }, [restoreArchive, isNativeHost]);
+  }, [isNativeHost]);
 
-  // Sync audio engine with current panel state (Native JUCE C++ DSP -> VST3/AUv2 racks, or Web Audio preview)
+  // Lazily load & upload ONLY the currently assigned active SF2 slots (max 6 files, serialized)
   useEffect(() => {
-    if (isNativeHost) {
+    const activeNames = new Set<string>();
+    if (organ.presetName) activeNames.add(organ.presetName);
+    const pA = resolvePianoLayer(piano, 'A');
+    const pB = resolvePianoLayer(piano, 'B');
+    if (pA.modelName) activeNames.add(pA.modelName);
+    if (pB.modelName) activeNames.add(pB.modelName);
+    const sA = resolveSynthLayer(synth, 'A');
+    const sB = resolveSynthLayer(synth, 'B');
+    const sC = resolveSynthLayer(synth, 'C');
+    if (sA.samplesMode && sA.presetName) activeNames.add(sA.presetName);
+    if (sB.samplesMode && sB.presetName) activeNames.add(sB.presetName);
+    if (sC.samplesMode && sC.presetName) activeNames.add(sC.presetName);
+
+    if (activeNames.size === 0) return;
+
+    let cancelled = false;
+    const seenIds = new Set<string>();
+    (async () => {
+      for (const name of activeNames) {
+        if (cancelled) return;
+        const entry = sf2EntriesByName.get(name);
+        if (!entry || !entry.sf2SourceId || seenIds.has(entry.sf2SourceId)) continue;
+        seenIds.add(entry.sf2SourceId);
+        if (isNativeHost) {
+          if (juceSf2Bridge.isUploaded(entry.sf2SourceId) || juceSf2Bridge.isFailed(entry.sf2SourceId)) {
+            continue;
+          }
+        }
+        const bytes = await timbreFileStore.readBytesForEntry(entry);
+        if (cancelled || !bytes) continue;
+        if (isNativeHost) {
+          await juceSf2Bridge.ensureUploaded(entry.sf2SourceId, bytes);
+        } else {
+          nordEngine.registerSf2Bytes(entry.sf2SourceId, bytes);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isNativeHost, sf2EntriesByName, organ.presetName, piano, synth, sf2RetryTick]);
+
+  // Sync audio engine with current panel state (rAF-coalesced in Native JUCE to prevent IPC lag)
+  const syncRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isNativeHost) return;
+    if (syncRafRef.current !== null) {
+      window.cancelAnimationFrame(syncRafRef.current);
+    }
+    syncRafRef.current = window.requestAnimationFrame(() => {
+      syncRafRef.current = null;
       juceAudioBridge.syncState(
         buildNativeParamsPayload(
           organ,
@@ -625,8 +690,13 @@ export default function App() {
           sf2EntriesByName
         )
       );
-      return;
-    }
+    });
+    return () => {
+      if (syncRafRef.current !== null) {
+        window.cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = null;
+      }
+    };
   }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain, sf2EntriesByName]);
 
   useEffect(() => {

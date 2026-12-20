@@ -212,6 +212,108 @@ export function extractSf2Info(bytes: Uint8Array): {
   };
 }
 
+/**
+ * Fast, near-zero-RAM SF2 header & preset scanner for large folder imports.
+ * Walks RIFF/LIST chunk headers via File.slice() and completely skips the giant `sdta`/`smpl`
+ * audio payload so inspecting a 200 MB SoundFont uses < 256 KB of RAM.
+ */
+export async function extractSf2InfoFromFile(file: File): Promise<{
+  bankName?: string;
+  presets: Sf2PresetSummary[];
+  isCompressedSf3: boolean;
+}> {
+  const fileSize = file.size;
+  if (fileSize < 24) {
+    return { presets: [], isCompressedSf3: false };
+  }
+
+  const readSlice = async (start: number, length: number): Promise<Uint8Array> => {
+    const end = Math.min(fileSize, start + Math.max(0, length));
+    const buf = await file.slice(start, end).arrayBuffer();
+    return new Uint8Array(buf);
+  };
+
+  const head = await readSlice(0, 12);
+  if (readFourCC(head, 0) !== 'RIFF' || readFourCC(head, 8) !== 'sfbk') {
+    return { presets: [], isCompressedSf3: false };
+  }
+
+  let bankName: string | undefined;
+  let isCompressedSf3 = false;
+  const presets: Sf2PresetSummary[] = [];
+
+  let cursor = 12;
+  let guard = 0;
+  while (cursor + 8 <= fileSize && guard < 64) {
+    guard++;
+    const chHdr = await readSlice(cursor, 12);
+    if (chHdr.length < 8) break;
+    const chView = new DataView(chHdr.buffer, chHdr.byteOffset, chHdr.byteLength);
+    const id = readFourCC(chHdr, 0);
+    const size = chView.getUint32(4, true);
+    const payloadStart = cursor + 8;
+    const payloadEnd = Math.min(fileSize, payloadStart + size);
+
+    if (id === 'LIST' && chHdr.length >= 12) {
+      const listType = readFourCC(chHdr, 8);
+      if (listType === 'INFO' && size <= 1024 * 1024) {
+        const infoBytes = await readSlice(payloadStart + 4, payloadEnd - (payloadStart + 4));
+        const infoView = new DataView(infoBytes.buffer, infoBytes.byteOffset, infoBytes.byteLength);
+        let sub = 0;
+        while (sub + 8 <= infoBytes.length) {
+          const subId = readFourCC(infoBytes, sub);
+          const subSize = infoView.getUint32(sub + 4, true);
+          if (subId === 'INAM' && subSize > 0 && sub + 8 + subSize <= infoBytes.length) {
+            bankName = readFixedString(infoBytes, sub + 8, subSize) || undefined;
+            break;
+          }
+          sub += 8 + subSize + (subSize & 1);
+        }
+      } else if (listType === 'sdta') {
+        const sdtaHead = await readSlice(payloadStart + 4, 16);
+        if (sdtaHead.length >= 12 && readFourCC(sdtaHead, 0) === 'smpl') {
+          if (readFourCC(sdtaHead, 8) === 'OggS') {
+            isCompressedSf3 = true;
+          }
+        }
+      } else if (listType === 'pdta') {
+        let sub = payloadStart + 4;
+        let subGuard = 0;
+        while (sub + 8 <= payloadEnd && subGuard < 32) {
+          subGuard++;
+          const sh = await readSlice(sub, 8);
+          if (sh.length < 8) break;
+          const shView = new DataView(sh.buffer, sh.byteOffset, sh.byteLength);
+          const subId = readFourCC(sh, 0);
+          const subSize = shView.getUint32(4, true);
+          if (subId === 'phdr' && subSize >= 38 && subSize <= 2 * 1024 * 1024) {
+            const phdrBytes = await readSlice(sub + 8, subSize);
+            const phdrView = new DataView(phdrBytes.buffer, phdrBytes.byteOffset, phdrBytes.byteLength);
+            const count = Math.floor(phdrBytes.length / 38);
+            for (let i = 0; i < count - 1; i++) {
+              const base = i * 38;
+              const name = readFixedString(phdrBytes, base, 20);
+              if (!name || name === 'EOP') continue;
+              const preset = phdrView.getUint16(base + 20, true);
+              const bank = phdrView.getUint16(base + 22, true);
+              presets.push({ bank, preset, name });
+            }
+            break;
+          }
+          sub += 8 + subSize + (subSize & 1);
+        }
+      }
+    }
+
+    const paddedSize = size + (size & 1);
+    if (paddedSize <= 0) break;
+    cursor += 8 + paddedSize;
+  }
+
+  presets.sort((a, b) => (a.bank !== b.bank ? a.bank - b.bank : a.preset - b.preset));
+  return { bankName, presets, isCompressedSf3 };
+}
+
 export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null {
   const chunks = collectSf2Chunks(bytes);
   if (!chunks || !chunks.smpl) return null;
@@ -517,19 +619,37 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
 class Sf2RuntimeStore {
   private banks = new Map<string, ParsedSf2>();
   private audioBuffers = new Map<string, Map<number, AudioBuffer>>();
+  private readonly maxCachedBanks = 6;
 
   public register(sourceId: string, bytes: Uint8Array): ParsedSf2 | null {
     const existing = this.banks.get(sourceId);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh LRU position
+      this.banks.delete(sourceId);
+      this.banks.set(sourceId, existing);
+      return existing;
+    }
     const parsed = parseSf2(sourceId, bytes);
     if (parsed) {
       this.banks.set(sourceId, parsed);
+      while (this.banks.size > this.maxCachedBanks) {
+        const oldestKey = this.banks.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.banks.delete(oldestKey);
+        this.audioBuffers.delete(oldestKey);
+      }
     }
     return parsed;
   }
 
   public getBank(sourceId: string): ParsedSf2 | undefined {
-    return this.banks.get(sourceId);
+    const bank = this.banks.get(sourceId);
+    if (bank) {
+      // Refresh LRU position so actively used banks are never evicted first
+      this.banks.delete(sourceId);
+      this.banks.set(sourceId, bank);
+    }
+    return bank;
   }
 
   public findMatchingZones(
@@ -539,7 +659,7 @@ class Sf2RuntimeStore {
     midiNote: number,
     velocity127: number
   ): { sf2: ParsedSf2; zones: Sf2Zone[] } | null {
-    const sf2 = this.banks.get(sourceId);
+    const sf2 = this.getBank(sourceId);
     if (!sf2 || sf2.presets.length === 0) return null;
 
     let targetPreset = sf2.presets.find((p) => p.bank === bank && p.preset === preset);
@@ -547,13 +667,62 @@ class Sf2RuntimeStore {
       targetPreset = sf2.presets[0];
     }
 
-    const zones = targetPreset.zones.filter(
+    let zones = targetPreset.zones.filter(
       (z) =>
         midiNote >= z.keyLo &&
         midiNote <= z.keyHi &&
         velocity127 >= z.velLo &&
         velocity127 <= z.velHi
     );
+
+    // Fallback 1: match key range across closest velocity layer(s), preserving stereo L/R pairs
+    if (zones.length === 0) {
+      let bestVelDist = 10000;
+      const matched: Sf2Zone[] = [];
+      for (const z of targetPreset.zones) {
+        if (midiNote < z.keyLo || midiNote > z.keyHi) continue;
+        const dVel =
+          velocity127 < z.velLo
+            ? z.velLo - velocity127
+            : velocity127 > z.velHi
+            ? velocity127 - z.velHi
+            : 0;
+        if (dVel < bestVelDist) {
+          bestVelDist = dVel;
+          matched.length = 0;
+          matched.push(z);
+        } else if (dVel === bestVelDist) {
+          matched.push(z);
+        }
+      }
+      zones = matched;
+    }
+
+    // Fallback 2: pick nearest key zone(s) across the preset, preserving stereo L/R pairs
+    if (zones.length === 0 && targetPreset.zones.length > 0) {
+      let bestKeyDist = 10000;
+      let bestVelDist = 10000;
+      const matched: Sf2Zone[] = [];
+      for (const z of targetPreset.zones) {
+        const dKey =
+          midiNote < z.keyLo ? z.keyLo - midiNote : midiNote > z.keyHi ? midiNote - z.keyHi : 0;
+        const dVel =
+          velocity127 < z.velLo
+            ? z.velLo - velocity127
+            : velocity127 > z.velHi
+            ? velocity127 - z.velHi
+            : 0;
+        if (dKey < bestKeyDist || (dKey === bestKeyDist && dVel < bestVelDist)) {
+          bestKeyDist = dKey;
+          bestVelDist = dVel;
+          matched.length = 0;
+          matched.push(z);
+        } else if (dKey === bestKeyDist && dVel === bestVelDist) {
+          matched.push(z);
+        }
+      }
+      zones = matched;
+    }
 
     if (zones.length === 0) return null;
     return { sf2, zones };

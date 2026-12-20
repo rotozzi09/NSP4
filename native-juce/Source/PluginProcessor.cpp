@@ -21,14 +21,14 @@ NordStage4Processor::NordStage4Processor()
 
 NordStage4Processor::~NordStage4Processor() {
     aliveFlag_->store(false);
-    std::vector<std::thread> toJoin;
+    std::vector<Sf2WorkerTask> toJoin;
     {
         const juce::ScopedLock lock(sf2WorkerLock_);
         toJoin = std::move(sf2WorkerThreads_);
     }
-    for (auto& t : toJoin) {
-        if (t.joinable())
-            t.join();
+    for (auto& task : toJoin) {
+        if (task.thread.joinable())
+            task.thread.join();
     }
 }
 
@@ -406,32 +406,89 @@ void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
         desiredSf2Slots_[2] = { readStr("synthSf2IdA"), readInt("synthSf2BankA", 0), readInt("synthSf2PresetA", 0) };
         desiredSf2Slots_[3] = { readStr("synthSf2IdB"), readInt("synthSf2BankB", 0), readInt("synthSf2PresetB", 0) };
         desiredSf2Slots_[4] = { readStr("synthSf2IdC"), readInt("synthSf2BankC", 0), readInt("synthSf2PresetC", 0) };
+        desiredSf2Slots_[5] = { readStr("organSf2Id"),  readInt("organSf2Bank", 0),  readInt("organSf2Preset", 0) };
     }
     refreshSf2LayerBindings();
 }
 
+void NordStage4Processor::setSf2StatusCallback(Sf2StatusCallback cb) {
+    const juce::ScopedLock lock(sf2StatusLock_);
+    sf2StatusCallback_ = std::move(cb);
+}
+
+void NordStage4Processor::emitSf2Status(const std::string& sourceId, const char* status) {
+    Sf2StatusCallback cb;
+    {
+        const juce::ScopedLock lock(sf2StatusLock_);
+        cb = sf2StatusCallback_;
+    }
+    if (!cb) return;
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty("sourceId", juce::String(sourceId));
+    obj->setProperty("status", juce::String(status));
+    cb(juce::var(obj));
+}
+
+void NordStage4Processor::touchSf2LruLocked(const std::string& key) {
+    auto it = std::find(sf2LruOrder_.begin(), sf2LruOrder_.end(), key);
+    if (it != sf2LruOrder_.end()) {
+        sf2LruOrder_.erase(it);
+    }
+    sf2LruOrder_.push_back(key);
+}
+
+void NordStage4Processor::evictSf2LruLocked(std::vector<std::string>& evictedOut) {
+    auto isSlotActive = [this](const std::string& key) {
+        for (const auto& slot : desiredSf2Slots_) {
+            if (slot.sourceId == key)
+                return true;
+        }
+        return false;
+    };
+
+    size_t i = 0;
+    while (sf2Registry_.size() > kMaxCachedSf2Banks && i < sf2LruOrder_.size()) {
+        const std::string candidate = sf2LruOrder_[i];
+        if (isSlotActive(candidate)) {
+            ++i;
+            continue;
+        }
+        sf2Registry_.erase(candidate);
+        sf2LruOrder_.erase(sf2LruOrder_.begin() + static_cast<std::ptrdiff_t>(i));
+        evictedOut.push_back(candidate);
+    }
+}
+
 void NordStage4Processor::refreshSf2LayerBindings() {
-    std::array<DesiredSf2Assignment, 5> desiredCopy;
-    std::array<std::shared_ptr<const nord::Sf2Bank>, 5> resolvedBanks;
+    std::array<DesiredSf2Assignment, 6> desiredCopy;
+    std::array<std::shared_ptr<const nord::Sf2Bank>, 6> resolvedBanks;
+    std::vector<std::string> missingIds;
     {
         const juce::ScopedLock lock(sf2RegistryLock_);
         desiredCopy = desiredSf2Slots_;
-        for (size_t i = 0; i < 5; ++i) {
+        for (size_t i = 0; i < 6; ++i) {
             if (!desiredCopy[i].sourceId.empty()) {
                 auto it = sf2Registry_.find(desiredCopy[i].sourceId);
                 if (it != sf2Registry_.end()) {
                     resolvedBanks[i] = it->second;
+                    touchSf2LruLocked(desiredCopy[i].sourceId);
+                } else if (sf2PendingUploads_.find(desiredCopy[i].sourceId) == sf2PendingUploads_.end() &&
+                           sf2ParsingIds_.find(desiredCopy[i].sourceId) == sf2ParsingIds_.end()) {
+                    missingIds.push_back(desiredCopy[i].sourceId);
                 }
             }
         }
     }
 
-    for (size_t i = 0; i < 5; ++i) {
+    for (size_t i = 0; i < 6; ++i) {
         dspEngine_.setSf2Target(
             static_cast<nord::Sf2SectionKind>(i),
             std::move(resolvedBanks[i]),
             desiredCopy[i].bank,
             desiredCopy[i].preset);
+    }
+    for (const auto& id : missingIds) {
+        emitSf2Status(id, "missing");
     }
 }
 
@@ -440,11 +497,15 @@ void NordStage4Processor::sf2UploadBegin(const juce::String& sourceId, int total
     if (key.empty()) return;
 
     const juce::ScopedLock lock(sf2RegistryLock_);
-    if (sf2Registry_.find(key) != sf2Registry_.end())
+    if (sf2Registry_.find(key) != sf2Registry_.end()) {
+        touchSf2LruLocked(key);
         return; // Already parsed and cached
+    }
+    if (sf2ParsingIds_.find(key) != sf2ParsingIds_.end())
+        return; // Currently parsing in background worker
 
     juce::MemoryBlock mb;
-    if (totalBytes > 0 && totalBytes < 256 * 1024 * 1024) {
+    if (totalBytes > 0 && static_cast<size_t>(totalBytes) <= 512ULL * 1024ULL * 1024ULL) {
         mb.ensureSize(static_cast<size_t>(totalBytes));
         mb.setSize(0);
     }
@@ -474,43 +535,87 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
     {
         const juce::ScopedLock lock(sf2RegistryLock_);
         if (sf2Registry_.find(key) != sf2Registry_.end()) {
+            touchSf2LruLocked(key);
+            sf2PendingUploads_.erase(key);
+            return;
+        }
+        if (sf2ParsingIds_.find(key) != sf2ParsingIds_.end()) {
             sf2PendingUploads_.erase(key);
             return;
         }
         auto it = sf2PendingUploads_.find(key);
-        if (it == sf2PendingUploads_.end() || it->second.getSize() < 24)
+        if (it == sf2PendingUploads_.end())
             return;
+        if (it->second.getSize() < 24) {
+            sf2PendingUploads_.erase(it);
+            emitSf2Status(key, "failed");
+            return;
+        }
         rawData = std::move(it->second);
         sf2PendingUploads_.erase(it);
+        sf2ParsingIds_.insert(key);
     }
 
     auto alive = aliveFlag_;
-    const juce::ScopedLock wLock(sf2WorkerLock_);
-    // Join finished worker threads if any accumulated
-    for (auto it = sf2WorkerThreads_.begin(); it != sf2WorkerThreads_.end(); ) {
-        if (!it->joinable()) {
-            it = sf2WorkerThreads_.erase(it);
-        } else {
-            ++it;
+    auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+    std::vector<Sf2WorkerTask> finished;
+    {
+        const juce::ScopedLock wLock(sf2WorkerLock_);
+        for (auto it = sf2WorkerThreads_.begin(); it != sf2WorkerThreads_.end(); ) {
+            if (it->done && it->done->load(std::memory_order_acquire)) {
+                finished.push_back(std::move(*it));
+                it = sf2WorkerThreads_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
+    for (auto& task : finished) {
+        if (task.thread.joinable())
+            task.thread.join();
+    }
 
-    sf2WorkerThreads_.emplace_back([this, alive, key, raw = std::move(rawData)]() {
+    Sf2WorkerTask newTask;
+    newTask.done = doneFlag;
+    newTask.thread = std::thread([this, alive, doneFlag, key, raw = std::move(rawData)]() {
         auto bank = nord::Sf2Bank::parseFromMemory(key, raw.getData(), raw.getSize());
-        if (!alive->load() || !bank)
-            return;
+        if (alive->load()) {
+            if (bank) {
+                std::vector<std::string> evicted;
+                {
+                    const juce::ScopedLock lock(sf2RegistryLock_);
+                    sf2ParsingIds_.erase(key);
+                    sf2Registry_[key] = std::move(bank);
+                    touchSf2LruLocked(key);
+                    evictSf2LruLocked(evicted);
+                }
 
-        {
-            const juce::ScopedLock lock(sf2RegistryLock_);
-            sf2Registry_[key] = std::move(bank);
+                juce::MessageManager::callAsync([this, alive, key, evicted = std::move(evicted)]() {
+                    if (!alive->load())
+                        return;
+                    refreshSf2LayerBindings();
+                    emitSf2Status(key, "loaded");
+                    for (const auto& ev : evicted) {
+                        emitSf2Status(ev, "evicted");
+                    }
+                });
+            } else {
+                {
+                    const juce::ScopedLock lock(sf2RegistryLock_);
+                    sf2ParsingIds_.erase(key);
+                }
+                juce::MessageManager::callAsync([this, alive, key]() {
+                    if (!alive->load())
+                        return;
+                    emitSf2Status(key, "failed");
+                });
+            }
         }
-
-        juce::MessageManager::callAsync([this, alive]() {
-            if (!alive->load())
-                return;
-            refreshSf2LayerBindings();
-        });
+        doneFlag->store(true, std::memory_order_release);
     });
+
+    const juce::ScopedLock wLock(sf2WorkerLock_);
+    sf2WorkerThreads_.push_back(std::move(newTask));
 }
 
 void NordStage4Processor::setSustainPedal(bool down) {

@@ -406,6 +406,7 @@ export interface RestoreEntry {
   zonesCount?: number;
   isAdded?: boolean;
   rawBytes?: Uint8Array;
+  fileKey?: string;
   sf2SourceId?: string;
   sf2Bank?: number;
   sf2Preset?: number;

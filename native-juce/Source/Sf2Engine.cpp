@@ -29,10 +29,6 @@ inline uint16_t readU16(const uint8_t* p) noexcept {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
 
-inline int16_t readI16(const uint8_t* p) noexcept {
-    return static_cast<int16_t>(readU16(p));
-}
-
 inline uint32_t readU32(const uint8_t* p) noexcept {
     return static_cast<uint32_t>(p[0]) |
            (static_cast<uint32_t>(p[1]) << 8) |
@@ -92,7 +88,6 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         return nullptr;
 
     Span smplSpan;
-    Span sm24Span;
     std::unordered_map<std::string, Span> pdta;
     std::string bankName;
 
@@ -101,7 +96,9 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         const uint8_t* hdr = bytes + cursor;
         const uint32_t size = readU32(hdr + 4);
         const size_t payloadStart = cursor + 8;
-        const size_t payloadEnd = std::min(sizeBytes, payloadStart + static_cast<size_t>(size));
+        const size_t payloadEnd = (static_cast<size_t>(size) > sizeBytes - payloadStart)
+            ? sizeBytes
+            : payloadStart + static_cast<size_t>(size);
 
         if (matchFourCC(hdr, "LIST") && payloadStart + 4 <= payloadEnd) {
             const uint8_t* listTag = bytes + payloadStart;
@@ -114,26 +111,31 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                 const uint8_t* sh = bytes + sub;
                 const uint32_t subSize = readU32(sh + 4);
                 const size_t subStart = sub + 8;
-                const size_t subEnd = std::min(payloadEnd, subStart + static_cast<size_t>(subSize));
+                const size_t subEnd = (static_cast<size_t>(subSize) > payloadEnd - subStart)
+                    ? payloadEnd
+                    : subStart + static_cast<size_t>(subSize);
                 const size_t actualSize = subEnd - subStart;
 
                 if (isInfo && matchFourCC(sh, "INAM")) {
                     bankName = readFixedAscii(bytes + subStart, actualSize);
                 } else if (isSdta) {
                     if (matchFourCC(sh, "smpl")) smplSpan = { subStart, actualSize };
-                    else if (matchFourCC(sh, "sm24")) sm24Span = { subStart, actualSize };
                 } else if (isPdta) {
                     std::string tag(reinterpret_cast<const char*>(sh), 4);
                     pdta[tag] = { subStart, actualSize };
                 }
 
                 const size_t padded = static_cast<size_t>(subSize) + (subSize & 1u);
-                sub += 8 + padded;
+                if (padded > payloadEnd - subStart)
+                    break;
+                sub = subStart + padded;
             }
         }
 
         const size_t paddedSize = static_cast<size_t>(size) + (size & 1u);
-        cursor += 8 + paddedSize;
+        if (paddedSize > sizeBytes - payloadStart)
+            break;
+        cursor = payloadStart + paddedSize;
     }
 
     if (!smplSpan.valid())
@@ -161,20 +163,12 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     bank->sourceId_ = sourceId;
     bank->bankName_ = bankName;
 
-    // Convert PCM samples to float
+    // Keep PCM samples as int16_t (50% less RAM, faster L1/L2 cache access)
     const size_t numSamples = smplSpan.size / 2;
+    if (numSamples == 0)
+        return nullptr;
     bank->samples_.resize(numSamples);
-    const bool has24 = sm24Span.valid() && sm24Span.size >= numSamples;
-    for (size_t i = 0; i < numSamples; ++i) {
-        const int16_t s16 = readI16(bytes + smplSpan.offset + i * 2);
-        if (has24) {
-            const int32_t lsb = static_cast<int32_t>(bytes[sm24Span.offset + i]);
-            const int32_t s24 = (static_cast<int32_t>(s16) << 8) | lsb;
-            bank->samples_[i] = static_cast<float>(s24) / 8388608.0f;
-        } else {
-            bank->samples_[i] = static_cast<float>(s16) / 32768.0f;
-        }
-    }
+    std::memcpy(bank->samples_.data(), bytes + smplSpan.offset, numSamples * sizeof(int16_t));
 
     // Parse shdr (46 bytes)
     const size_t shdrCount = itShdr->second.size / 46;
@@ -240,8 +234,8 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     if (instCount > 1) {
         instZones.resize(instCount - 1);
         for (size_t i = 0; i < instCount - 1; ++i) {
-            const uint16_t bStart = instBagNdx[i];
-            const uint16_t bEnd = instBagNdx[i + 1];
+            const size_t bStart = instBagNdx[i];
+            const size_t bEnd = std::min(static_cast<size_t>(instBagNdx[i + 1]), ibags.size());
             std::unordered_map<uint16_t, uint16_t> globalGens;
             bool hasGlobal = false;
 
@@ -302,8 +296,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         preset.name = name;
         preset.preset = static_cast<int>(readU16(ptr + 20));
         preset.bank = static_cast<int>(readU16(ptr + 22));
-        const uint16_t pBagStart = readU16(ptr + 24);
-        const uint16_t pBagEnd = readU16(ptr + 38 + 24);
+        if (p + 1 >= phdrCount)
+            break;
+        const size_t pBagStart = readU16(ptr + 24);
+        const size_t pBagEnd = std::min(static_cast<size_t>(readU16(ptr + 38 + 24)), pbags.size());
 
         std::unordered_map<uint16_t, uint16_t> pGlobalGens;
         bool hasPGlobal = false;
@@ -495,12 +491,55 @@ void Sf2VoicePool::triggerNote(Sf2SectionKind section,
         }
     }
 
+    std::vector<const Sf2Zone*> matched;
+    matched.reserve(8);
     for (const auto& zone : preset->zones) {
-        if (midiNote < zone.keyLo || midiNote > zone.keyHi)
-            continue;
-        if (vel127 < zone.velLo || vel127 > zone.velHi)
-            continue;
+        if (midiNote >= zone.keyLo && midiNote <= zone.keyHi &&
+            vel127 >= zone.velLo && vel127 <= zone.velHi) {
+            matched.push_back(&zone);
+        }
+    }
 
+    // Fallback stage 1: key matches, pick closest velocity layer(s)
+    if (matched.empty()) {
+        int bestVelDist = 10000;
+        for (const auto& zone : preset->zones) {
+            if (midiNote < zone.keyLo || midiNote > zone.keyHi)
+                continue;
+            const int dVel = vel127 < zone.velLo ? (zone.velLo - vel127)
+                           : (vel127 > zone.velHi ? (vel127 - zone.velHi) : 0);
+            if (dVel < bestVelDist) {
+                bestVelDist = dVel;
+                matched.clear();
+                matched.push_back(&zone);
+            } else if (dVel == bestVelDist) {
+                matched.push_back(&zone);
+            }
+        }
+    }
+
+    // Fallback stage 2: nearest key zone(s) across the entire preset
+    if (matched.empty()) {
+        int bestKeyDist = 10000;
+        int bestVelDist = 10000;
+        for (const auto& zone : preset->zones) {
+            const int dKey = midiNote < zone.keyLo ? (zone.keyLo - midiNote)
+                           : (midiNote > zone.keyHi ? (midiNote - zone.keyHi) : 0);
+            const int dVel = vel127 < zone.velLo ? (zone.velLo - vel127)
+                           : (vel127 > zone.velHi ? (vel127 - zone.velHi) : 0);
+            if (dKey < bestKeyDist || (dKey == bestKeyDist && dVel < bestVelDist)) {
+                bestKeyDist = dKey;
+                bestVelDist = dVel;
+                matched.clear();
+                matched.push_back(&zone);
+            } else if (dKey == bestKeyDist && dVel == bestVelDist) {
+                matched.push_back(&zone);
+            }
+        }
+    }
+
+    for (const auto* zonePtr : matched) {
+        const auto& zone = *zonePtr;
         auto* v = allocateVoice();
         v->active = true;
         v->held = true;
@@ -546,13 +585,16 @@ void Sf2VoicePool::releaseSustained() {
     }
 }
 
-void Sf2VoicePool::render(float* pianoOutL,
+void Sf2VoicePool::render(float* organOutL,
+                          float* organOutR,
+                          float* pianoOutL,
                           float* pianoOutR,
                           float* synthOutL,
                           float* synthOutR,
                           int numSamples,
                           double hostSampleRate,
                           float pitchBendRatio,
+                          float organLevel,
                           float pianoLevelA,
                           float pianoLevelB,
                           float pianoBright,
@@ -567,6 +609,7 @@ void Sf2VoicePool::render(float* pianoOutL,
     const float dt = 1.0f / sr;
     const double invHostSr = 1.0 / static_cast<double>(sr);
     constexpr float kTwoPi = 6.28318530718f;
+    constexpr float kInvI16 = 1.0f / 32768.0f;
 
     for (auto& v : voices_) {
         if (!v.active || !v.bank) {
@@ -581,6 +624,7 @@ void Sf2VoicePool::render(float* pianoOutL,
             continue;
         }
 
+        const bool isOrgan = (v.section == Sf2SectionKind::Organ);
         const bool isPiano = (v.section == Sf2SectionKind::PianoA || v.section == Sf2SectionKind::PianoB);
         float layerGain = 1.0f;
         switch (v.section) {
@@ -589,15 +633,20 @@ void Sf2VoicePool::render(float* pianoOutL,
             case Sf2SectionKind::SynthA: layerGain = synthLevelA; break;
             case Sf2SectionKind::SynthB: layerGain = synthLevelB; break;
             case Sf2SectionKind::SynthC: layerGain = synthLevelC; break;
+            case Sf2SectionKind::Organ:  layerGain = organLevel;  break;
         }
 
-        float* outL = isPiano ? pianoOutL : synthOutL;
-        float* outR = isPiano ? pianoOutR : synthOutR;
+        float* outL = isOrgan ? organOutL : (isPiano ? pianoOutL : synthOutL);
+        float* outR = isOrgan ? organOutR : (isPiano ? pianoOutR : synthOutR);
+        if (!outL || !outR)
+            continue;
 
-        const float atkSec = isPiano ? z.attackSec : std::max(z.attackSec, 0.002f + synthAttack * 0.9f);
-        const float relSec = isPiano
-            ? std::max(z.releaseSec, pianoSoftRelease ? 0.55f : 0.18f)
-            : std::max(z.releaseSec, 0.03f + synthRelease * 1.4f);
+        const float atkSec = (isPiano || isOrgan) ? z.attackSec : std::max(z.attackSec, 0.002f + synthAttack * 0.9f);
+        const float relSec = isOrgan
+            ? std::max(z.releaseSec, 0.045f)
+            : (isPiano
+                ? std::max(z.releaseSec, pianoSoftRelease ? 0.55f : 0.18f)
+                : std::max(z.releaseSec, 0.03f + synthRelease * 1.4f));
 
         const float atkStep = dt / std::max(0.002f, atkSec);
         const float decStep = dt / std::max(0.005f, z.decaySec);
@@ -608,11 +657,12 @@ void Sf2VoicePool::render(float* pianoOutL,
         const float panL = std::cos(panAngle);
         const float panR = std::sin(panAngle);
 
-        // Combined lowpass cutoff (SF2 zone filter + Nord panel timbre/cutoff)
-        const float panelFc = isPiano
-            ? (2600.0f + pianoBright * 16500.0f)
-            : (120.0f * std::pow(160.0f, std::clamp(synthCutoff, 0.02f, 1.0f)));
-        const float effFc = std::min(z.filterFcHz, panelFc);
+        // Combined lowpass cutoff (Organ uses full zone filter with no panel clamping)
+        const float effFc = isOrgan
+            ? z.filterFcHz
+            : std::min(z.filterFcHz, isPiano
+                ? (2600.0f + pianoBright * 16500.0f)
+                : (120.0f * std::pow(160.0f, std::clamp(synthCutoff, 0.02f, 1.0f))));
         const bool applyLp = (effFc < sr * 0.42f);
         const float lpCoeff = applyLp ? std::clamp(kTwoPi * effFc * dt / (1.0f + kTwoPi * effFc * dt), 0.01f, 0.99f) : 1.0f;
 
@@ -668,7 +718,9 @@ void Sf2VoicePool::render(float* pianoOutL,
             }
 
             const float frac = static_cast<float>(v.position - static_cast<double>(idx0));
-            float sampleVal = samples[idx0] + (samples[idx1] - samples[idx0]) * frac;
+            const float s0 = static_cast<float>(samples[idx0]) * kInvI16;
+            const float s1 = static_cast<float>(samples[idx1]) * kInvI16;
+            float sampleVal = s0 + (s1 - s0) * frac;
 
             if (applyLp) {
                 v.filterZ += lpCoeff * (sampleVal - v.filterZ);
