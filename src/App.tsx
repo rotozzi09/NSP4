@@ -8,6 +8,7 @@ import {
   isJuceNativeRuntime,
   juceAudioBridge,
   juceSf2Bridge,
+  juceTimbreBridge,
   NativeSf2StatusPayload,
   subscribeJuceEvent,
 } from './audio/juceBridge';
@@ -21,7 +22,7 @@ import { BayPiano, ImportedPianoOption } from './components/BayPiano';
 import { BayProgram, PresetLibTarget } from './components/BayProgram';
 import { BaySynth, ImportedSynthOption } from './components/BaySynth';
 import { Keybed } from './components/Keybed';
-import { MenuModal } from './components/MenuModal';
+import { MenuModal, SampleBankStatusInfo } from './components/MenuModal';
 import { PalcoBayId, PalcoHologramCard } from './components/PalcoHologramCard';
 import { PalcoPluginRacks } from './components/PalcoPluginRacks';
 import { MidiLearnContext } from './context/MidiLearnContext';
@@ -42,7 +43,14 @@ import {
   SynthLayerId,
   SynthState,
 } from './types/nord';
-import { getPianoTargetLayerForEntry, inferPianoCategory } from './utils/restoreArchive';
+import {
+  buildRestoreEntriesFromNativeScan,
+  createEmptyRestoreArchive,
+  ensureUniqueEntryNames,
+  getPianoTargetLayerForEntry,
+  getTimbreCategoryMeta,
+  inferPianoCategory,
+} from './utils/restoreArchive';
 import { timbreFileStore } from './utils/timbreFileStore';
 import {
   applyTimbreToPianoLayer,
@@ -492,7 +500,11 @@ export default function App() {
     kind: 'info' | 'ok' | 'error';
     text: string;
   } | null>(null);
+  const [sf2StatusesById, setSf2StatusesById] = useState<Record<string, SampleBankStatusInfo>>({});
   const [restoreArchive, setRestoreArchive] = useState<RestoreArchiveData | null>(null);
+  const restoreArchiveRef = useRef<RestoreArchiveData | null>(null);
+  restoreArchiveRef.current = restoreArchive;
+  const organTouchedByUserRef = useRef(false);
   const [synthChannelTimbres, setSynthChannelTimbres] = useState<Record<SynthLayerId, string[]>>({
     A: [],
     B: [],
@@ -613,7 +625,13 @@ export default function App() {
       }
 
       if (nextOrgans.length === 0) {
-        setOrgan((curr) => (curr.presetName ? { ...curr, presetName: undefined } : curr));
+        setOrgan((curr) => {
+          const cleared = curr.presetName ? { ...curr, presetName: undefined } : curr;
+          if (!organTouchedByUserRef.current && (nextPianosA.length > 0 || nextPianosB.length > 0)) {
+            return { ...cleared, enabled: false };
+          }
+          return cleared;
+        });
       } else {
         setOrgan((curr) => {
           const stillExists =
@@ -666,18 +684,72 @@ export default function App() {
 
   const [sf2RetryTick, setSf2RetryTick] = useState(0);
 
-  // Listen to native C++ SF2 parse/eviction/missing status events so JS and C++ caches never desync
+  // Subscribe to native OS file/folder chooser scan results from JUCE
+  useEffect(() => {
+    if (!isNativeHost) return;
+    return juceTimbreBridge.subscribeNativeTimbres((payload) => {
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      const category = payload?.category;
+      if (items.length === 0) {
+        setSf2StatusNotice({
+          kind: 'info',
+          text: 'Nenhum arquivo de timbre (.npno, .nsmp4, .nsmp3, .nsmp, .sf2, .sf3, .sfz) encontrado.',
+        });
+        return;
+      }
+      const baseArchive = restoreArchiveRef.current ?? createEmptyRestoreArchive();
+      const rawNew = buildRestoreEntriesFromNativeScan(items, category);
+      const uniqueAdded = ensureUniqueEntryNames(rawNew, baseArchive.entries);
+      const updated: RestoreArchiveData = {
+        ...baseArchive,
+        entries: [...uniqueAdded, ...baseArchive.entries],
+        totalBytes:
+          baseArchive.totalBytes + uniqueAdded.reduce((sum, entry) => sum + entry.sizeBytes, 0),
+      };
+      handleSetRestoreArchive(updated);
+      const catLabel = category ? getTimbreCategoryMeta(category).label : 'Timbres';
+      setSf2StatusNotice({
+        kind: 'ok',
+        text: `${uniqueAdded.length} timbre(s) indexado(s) em "${catLabel}" para leitura direta do disco.`,
+      });
+    });
+  }, [isNativeHost, handleSetRestoreArchive]);
+
+  // Listen to native C++ SF2 / Nord bank parse/eviction/missing status events so JS and C++ caches never desync
   useEffect(() => {
     if (!isNativeHost) return;
     return subscribeJuceEvent<NativeSf2StatusPayload>('sf2Status', (payload) => {
       const action = juceSf2Bridge.handleNativeStatus(payload);
-      if (payload?.status === 'loaded') {
-        const detail = payload.presets
-          ? ` (${payload.presets} preset(s), ${payload.zones ?? 0} zona(s) PCM)`
+      if (payload?.sourceId) {
+        setSf2StatusesById((prev) => ({
+          ...prev,
+          [payload.sourceId]: {
+            status: payload.status,
+            presets: payload.presets,
+            zones: payload.zones,
+            reason: payload.reason,
+          },
+        }));
+      }
+      const matchedEntry = restoreArchiveRef.current?.entries.find(
+        (e) => e.sf2SourceId === payload?.sourceId
+      );
+      const label = matchedEntry?.name ? `"${matchedEntry.name}"` : 'Timbre';
+
+      if (payload?.status === 'loading') {
+        setSf2StatusNotice({
+          kind: 'info',
+          text: `Decodificando PCM real de ${label} no motor nativo...`,
+        });
+      } else if (payload?.status === 'loaded') {
+        const detail = payload.zones
+          ? ` (${payload.presets ?? 1} preset(s), ${payload.zones} zona(s) PCM real)`
+          : payload.presets
+          ? ` (${payload.presets} preset(s) PCM real)`
           : '';
         setSf2StatusNotice({
           kind: 'ok',
-          text: `SF2 carregado no motor nativo${detail}.`,
+          text: `${label} carregado no motor nativo${detail}.`,
         });
       } else if (payload?.status === 'failed') {
         const reasonMap: Record<string, string> = {
@@ -685,12 +757,12 @@ export default function App() {
           truncated: 'transferência incompleta/truncada',
           too_small: 'arquivo muito pequeno ou vazio',
           missing_upload: 'sessão de upload perdida',
-          parse_error: 'formato SF2 inválido ou comprimido (SF3/Ogg não suportado)',
+          parse_error: 'formato inválido ou não reconhecido',
         };
         const why = (payload.reason && reasonMap[payload.reason]) || payload.reason || 'erro interno';
         setSf2StatusNotice({
           kind: 'error',
-          text: `Falha ao carregar SF2 no motor nativo: ${why}.`,
+          text: `Falha ao carregar ${label} no motor nativo: ${why}.`,
         });
       }
       if (action === 'retry') {
@@ -699,7 +771,7 @@ export default function App() {
     });
   }, [isNativeHost]);
 
-  // Lazily load & upload ONLY the currently assigned active SF2 slots (max 6 files, serialized)
+  // Lazily load ONLY the currently assigned active sample slots, canceling stale queued uploads
   useEffect(() => {
     const activeNames = new Set<string>();
     if (organ.presetName) activeNames.add(organ.presetName);
@@ -713,6 +785,16 @@ export default function App() {
     if (sA.samplesMode && sA.presetName) activeNames.add(sA.presetName);
     if (sB.samplesMode && sB.presetName) activeNames.add(sB.presetName);
     if (sC.samplesMode && sC.presetName) activeNames.add(sC.presetName);
+
+    const activeIds = new Set<string>();
+    for (const name of activeNames) {
+      const entry = sf2EntriesByName.get(name);
+      if (entry?.sf2SourceId) activeIds.add(entry.sf2SourceId);
+    }
+
+    if (isNativeHost) {
+      juceSf2Bridge.cancelPendingExcept(activeIds);
+    }
 
     if (activeNames.size === 0) return;
 
@@ -730,6 +812,14 @@ export default function App() {
             juceSf2Bridge.isPending(entry.sf2SourceId) ||
             juceSf2Bridge.isFailed(entry.sf2SourceId)
           ) {
+            continue;
+          }
+          if (entry.nativePath) {
+            setSf2StatusNotice({
+              kind: 'info',
+              text: `Lendo "${entry.name}" direto do disco no motor nativo...`,
+            });
+            juceTimbreBridge.loadNativeFile(entry.sf2SourceId, entry.nativePath);
             continue;
           }
         }
@@ -1082,6 +1172,7 @@ export default function App() {
 
   // Load program preset
   const handleSelectProgram = useCallback((idx: number) => {
+    organTouchedByUserRef.current = true;
     setPrograms((curr) => {
       const target = curr[idx];
       if (target) {
@@ -1128,6 +1219,7 @@ export default function App() {
   }, []);
 
   const handleSolo = useCallback((sec: 'organ' | 'piano' | 'synth') => {
+    organTouchedByUserRef.current = true;
     setSoloBackup(null);
     setOrgan((o) => ({ ...o, enabled: sec === 'organ' }));
     setPiano((p) => ({ ...p, enabled: sec === 'piano' }));
@@ -1135,6 +1227,7 @@ export default function App() {
   }, []);
 
   const handleToggleProgramSolo = useCallback(() => {
+    organTouchedByUserRef.current = true;
     if (soloBackup) {
       setOrgan((o) => ({ ...o, enabled: soloBackup.organ }));
       setPiano((p) => ({ ...p, enabled: soloBackup.piano }));
@@ -1290,6 +1383,7 @@ export default function App() {
   const handleStepModelDial = useCallback(
     (dir: 1 | -1) => {
       if (presetLibTarget === 'organ') {
+        organTouchedByUserRef.current = true;
         if (importedOrgans.length > 0) {
           setOrgan((curr) => {
             const idx = importedOrgans.findIndex((o) => o.name === curr.presetName);
@@ -1480,8 +1574,10 @@ export default function App() {
         setOrgan((o) => ({ ...o, rotaryOn: true, rotarySpeed: boolVal ? 'fast' : 'slow' }));
       } else if (target === 'rotaryStop') {
         setOrgan((o) => ({ ...o, rotarySpeed: boolVal ? 'stop' : 'slow' }));
-      } else if (target === 'organEnabled') setOrgan((o) => ({ ...o, enabled: boolVal }));
-      else if (target === 'organLayerA') setOrgan((o) => ({ ...o, layerA: boolVal }));
+      } else if (target === 'organEnabled') {
+        organTouchedByUserRef.current = true;
+        setOrgan((o) => ({ ...o, enabled: boolVal }));
+      } else if (target === 'organLayerA') setOrgan((o) => ({ ...o, layerA: boolVal }));
       else if (target === 'organLayerB') setOrgan((o) => ({ ...o, layerB: boolVal }));
       else if (target === 'organLevelA') setOrgan((o) => ({ ...o, levelA: norm }));
       else if (target === 'organLevelB') setOrgan((o) => ({ ...o, levelB: norm }));
@@ -2255,7 +2351,10 @@ export default function App() {
                       organ={organ}
                       fxFocus={fxFocus}
                       onChangeMaster={(patch) => setMaster((m) => ({ ...m, ...patch }))}
-                      onChangeOrgan={(patch) => setOrgan((o) => ({ ...o, ...patch }))}
+                      onChangeOrgan={(patch) => {
+                        organTouchedByUserRef.current = true;
+                        setOrgan((o) => ({ ...o, ...patch }));
+                      }}
                       onSelectFxFocus={setFxFocus}
                     />
 
@@ -2263,7 +2362,10 @@ export default function App() {
                       organ={organ}
                       fxFocus={fxFocus === 'organ'}
                       zoneShift={zoneShifts.org}
-                      onChange={(patch) => setOrgan((o) => ({ ...o, ...patch }))}
+                      onChange={(patch) => {
+                        organTouchedByUserRef.current = true;
+                        setOrgan((o) => ({ ...o, ...patch }));
+                      }}
                       onZoneShift={(dir) =>
                         setZoneShifts((z) => ({
                           ...z,
@@ -2494,7 +2596,21 @@ export default function App() {
         }}
         lastMidiMonitor={lastMidiMonitor}
         sf2StatusNotice={sf2StatusNotice}
+        sf2StatusesById={sf2StatusesById}
         organEnabled={organ.enabled}
+        organState={organ}
+        pianoState={piano}
+        synthState={synth}
+        onToggleSectionEnabled={(sec, enabled) => {
+          if (sec === 'organ') {
+            organTouchedByUserRef.current = true;
+            setOrgan((o) => ({ ...o, enabled }));
+          } else if (sec === 'piano') {
+            setPiano((p) => patchPianoState(p, { enabled }));
+          } else {
+            setSynth((s) => patchSynthState(s, { enabled }));
+          }
+        }}
         restoreArchive={restoreArchive}
         programs={programs}
         onSetPrograms={setPrograms}
@@ -2519,6 +2635,7 @@ export default function App() {
           pianoLayer?: PianoLayerId
         ) => {
           if (entry.targetSection === 'organ') {
+            organTouchedByUserRef.current = true;
             setOrgan((o) => ({
               ...o,
               enabled: true,
@@ -2531,9 +2648,15 @@ export default function App() {
               `${entry.archivePath} ${entry.name}`,
               entry.timbreCategory
             );
+            if (!organTouchedByUserRef.current) {
+              setOrgan((o) => (o.enabled ? { ...o, enabled: false } : o));
+            }
             setPiano((p) => applyTimbreToPianoLayer(p, targetCh, cat, entry.name));
           } else if (synthLayer || entry.targetSection === 'synth') {
             const targetCh = synthLayer ?? synth.activeLayer ?? 'A';
+            if (!organTouchedByUserRef.current) {
+              setOrgan((o) => (o.enabled ? { ...o, enabled: false } : o));
+            }
             setSynthChannelTimbres((prev) => ({
               ...prev,
               [targetCh]: prev[targetCh].includes(entry.name)
@@ -2542,6 +2665,7 @@ export default function App() {
             }));
             setSynth((s) => applyTimbreToSynthLayer(s, targetCh, entry.name));
           } else if (entry.targetSection === 'program') {
+            organTouchedByUserRef.current = true;
             setPrograms((prev) =>
               prev.map((prog, idx) =>
                 idx === activeProgIdx ? { ...prog, name: entry.name } : prog

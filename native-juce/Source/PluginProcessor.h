@@ -52,12 +52,14 @@ public:
     void applyStateFromVar(const juce::var& payload);
     void setSustainPedal(bool down);
 
-    // SoundFont 2 chunked upload & registry
+    // SoundFont / Nord Bank chunked upload, cancellation, direct disk loading & registry
     using Sf2StatusCallback = std::function<void(const juce::var&)>;
     void setSf2StatusCallback(Sf2StatusCallback cb);
     void sf2UploadBegin(const juce::String& sourceId, int totalBytes);
     void sf2UploadChunk(const juce::String& sourceId, const juce::String& base64Chunk);
     void sf2UploadCommit(const juce::String& sourceId);
+    void sf2UploadCancel(const juce::String& sourceId);
+    void sf2LoadNativeFile(const juce::String& sourceId, const juce::String& filePath);
 
     // Lock-free MIDI CC queue so physical controller CCs reach WebView MIDI Learn
     bool popMidiCcEvent(int& channel, int& cc, int& value);
@@ -80,9 +82,13 @@ private:
     std::atomic<int> pendingSustainEvent_ { -1 };
     int currentProgramIndex_ = 0;
 
-    // Layer enables/levels synced directly from WebView
+    // Layer enables/levels/sample assignments synced directly from WebView
+    std::atomic<bool> organHasSample_ { false };
+
     std::atomic<bool> pianoLayerA_ { true };
     std::atomic<bool> pianoLayerB_ { false };
+    std::atomic<bool> pianoHasSampleA_ { false };
+    std::atomic<bool> pianoHasSampleB_ { false };
     std::atomic<float> pianoLevelA_ { 0.72f };
     std::atomic<float> pianoLevelB_ { 0.72f };
     std::atomic<bool> pianoSoftRelease_ { false };
@@ -90,6 +96,9 @@ private:
     std::atomic<bool> synthLayerA_ { true };
     std::atomic<bool> synthLayerB_ { false };
     std::atomic<bool> synthLayerC_ { false };
+    std::atomic<bool> synthHasSampleA_ { false };
+    std::atomic<bool> synthHasSampleB_ { false };
+    std::atomic<bool> synthHasSampleC_ { false };
     std::atomic<float> synthLevelA_ { 0.65f };
     std::atomic<float> synthLevelB_ { 0.65f };
     std::atomic<float> synthLevelC_ { 0.65f };
@@ -97,12 +106,13 @@ private:
     std::atomic<bool> synthSamplesB_ { false };
     std::atomic<bool> synthSamplesC_ { false };
 
-    // SF2 storage + async parser state (message thread + worker)
+    // SF2/NPNO/NSMP storage + async parser state (message thread + worker)
     struct Sf2WorkerTask {
         std::thread thread;
         std::shared_ptr<std::atomic<bool>> done;
     };
-    static constexpr size_t kMaxCachedSf2Banks = 12;
+    static constexpr size_t kMaxCachedSf2Banks = 8;
+    static constexpr size_t kMaxCachedSf2Bytes = 1200ULL * 1024ULL * 1024ULL; // 1.2 GB decoded PCM ceiling
     void emitSf2Status(const std::string& sourceId,
                        const char* status,
                        const char* reason = nullptr,
@@ -110,6 +120,7 @@ private:
                        size_t zonesCount = 0);
     void touchSf2LruLocked(const std::string& key);
     void evictSf2LruLocked(std::vector<std::string>& evictedOut);
+    void launchAsyncParseTask(const std::string& key, juce::MemoryBlock rawData);
 
     juce::CriticalSection sf2StatusLock_;
     Sf2StatusCallback sf2StatusCallback_;

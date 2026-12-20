@@ -111,16 +111,25 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::createDecodedBank(std::string sourceId,
 
 std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourceId,
                                                         const void* rawData,
-                                                        size_t sizeBytes) {
-    if (!rawData || sizeBytes < 24)
+                                                        size_t sizeBytes,
+                                                        std::string* outError) {
+    auto setErr = [outError](const char* msg) {
+        if (outError) *outError = msg;
+    };
+
+    if (!rawData || sizeBytes < 24) {
+        setErr("Arquivo muito pequeno ou vazio");
         return nullptr;
+    }
 
     if (NordBankDecoder::isCbinContainer(rawData, sizeBytes))
-        return NordBankDecoder::parseFromMemory(sourceId, rawData, sizeBytes);
+        return NordBankDecoder::parseFromMemory(sourceId, rawData, sizeBytes, outError);
 
     const auto* bytes = static_cast<const uint8_t*>(rawData);
-    if (!matchFourCC(bytes, "RIFF") || !matchFourCC(bytes + 8, "sfbk"))
+    if (!matchFourCC(bytes, "RIFF") || !matchFourCC(bytes + 8, "sfbk")) {
+        setErr("Cabecalho invalido (nao eh CBIN Nord nem RIFF/sfbk)");
         return nullptr;
+    }
 
     Span smplSpan;
     std::unordered_map<std::string, Span> pdta;
@@ -178,8 +187,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         cursor = payloadStart + paddedSize;
     }
 
-    if (!smplSpan.valid())
+    if (!smplSpan.valid()) {
+        setErr("Chunk de audio smpl ausente no SoundFont");
         return nullptr;
+    }
 
     const auto itPhdr = pdta.find("phdr");
     const auto itPbag = pdta.find("pbag");
@@ -192,6 +203,7 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     if (itPhdr == pdta.end() || itPbag == pdta.end() || itPgen == pdta.end() ||
         itInst == pdta.end() || itIbag == pdta.end() || itIgen == pdta.end() ||
         itShdr == pdta.end()) {
+        setErr("Tabelas pdta incompletas no SoundFont");
         return nullptr;
     }
 
@@ -201,8 +213,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
 
     // Parse shdr (46 bytes)
     const size_t shdrCount = itShdr->second.size / 46;
-    if (shdrCount < 2)
+    if (shdrCount < 2) {
+        setErr("Tabela shdr invalida no SoundFont");
         return nullptr;
+    }
     bank->sampleHeaders_.reserve(shdrCount - 1);
     bool hasOggSample = false;
     for (size_t i = 0; i < shdrCount - 1; ++i) {
@@ -230,12 +244,15 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     if (!isSf3) {
         // Keep PCM samples as int16_t (50% less RAM, faster L1/L2 cache access)
         const size_t numSamples = smplSpan.size / 2;
-        if (numSamples == 0)
+        if (numSamples == 0) {
+            setErr("Amostras PCM vazias no SoundFont");
             return nullptr;
+        }
         bank->samples_.resize(numSamples);
         std::memcpy(bank->samples_.data(), bytes + smplSpan.offset, numSamples * sizeof(int16_t));
     } else {
        #ifndef NORD_HAS_STB_VORBIS
+        setErr("SF3 Ogg Vorbis compilado sem stb_vorbis");
         return nullptr;
        #else
         size_t decodedOggCount = 0;
@@ -301,8 +318,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                 h.loopEnd = validLoop ? newStart + relLe : newEnd;
             }
         }
-        if (bank->samples_.empty() || (hasOggSample && decodedOggCount == 0))
+        if (bank->samples_.empty() || (hasOggSample && decodedOggCount == 0)) {
+            setErr("Falha ao decodificar blocos Ogg Vorbis do SF3");
             return nullptr;
+        }
        #endif
     }
 
@@ -397,8 +416,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
 
     // Parse phdr (38 bytes)
     const size_t phdrCount = itPhdr->second.size / 38;
-    if (phdrCount < 2)
+    if (phdrCount < 2) {
+        setErr("SoundFont sem presets (phdr)");
         return nullptr;
+    }
 
     for (size_t p = 0; p < phdrCount - 1; ++p) {
         const uint8_t* ptr = bytes + itPhdr->second.offset + p * 38;
@@ -552,8 +573,10 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         bank->presets_.push_back(std::move(preset));
     }
 
-    if (bank->empty())
+    if (bank->empty()) {
+        setErr("SoundFont sem presets ou zonas PCM validas");
         return nullptr;
+    }
 
     return bank;
 }
@@ -563,6 +586,8 @@ const Sf2Preset* Sf2Bank::findPreset(int bank, int preset) const {
         if (p.bank == bank && p.preset == preset)
             return &p;
     }
+    if (bank == 0 && preset == 0 && !presets_.empty())
+        return &presets_[0];
     return nullptr;
 }
 

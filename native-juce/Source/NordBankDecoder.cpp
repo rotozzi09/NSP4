@@ -177,7 +177,7 @@ bool decodeNpnoStroke(const uint8_t* body,
         const uint16_t hdr = readU16BE(blk);
         const uint8_t width = static_cast<uint8_t>(hdr & 0x1fu);
         const uint8_t order = static_cast<uint8_t>((hdr >> 5) & 0x07u);
-        if (width < 1 || width > 16 || order > 4)
+        if (width < 1 || width > 24 || order > 4)
             return false;
 
         const uint32_t blockFrames =
@@ -235,33 +235,40 @@ bool decodeNpnoStroke(const uint8_t* body,
 }
 
 std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
+                                             uint32_t contentVersion,
                                              const uint8_t* body,
-                                             size_t bodyLen) {
+                                             size_t bodyLen,
+                                             std::string* outError) {
+    auto setErr = [outError](const std::string& msg) {
+        if (outError) *outError = msg;
+    };
+
     constexpr size_t kDirectoryAt = 0x732u;
     constexpr size_t kRecordLen = 118u;
-    if (bodyLen < kDirectoryAt || !matchFourCC(body, "CNSP"))
+    if (bodyLen < kDirectoryAt || !matchFourCC(body, "CNSP")) {
+        setErr("Corpo NPNO sem assinatura CNSP valida");
         return nullptr;
+    }
 
     const uint16_t streamVer = readU16BE(body + 0x04);
     const uint16_t versionEcho = readU16BE(body + 0x61c);
-    if (streamVer != versionEcho)
-        return nullptr;
-    const bool isV6 = (streamVer == 0x464u);
-    const bool isKnownVer = (streamVer == 0x450u || streamVer == 0x464u);
-    if (!isKnownVer)
-        return nullptr;
-
     const uint16_t channels = readU16BE(body + 0x61e);
-    if (channels != 1 && channels != 2)
+    if (channels != 1 && channels != 2) {
+        setErr("NPNO com numero de canais invalido (" + std::to_string(channels) + ")");
         return nullptr;
+    }
 
     const uint16_t strokeCount = readU16BE(body + 0x620);
-    if (strokeCount == 0)
+    if (strokeCount == 0) {
+        setErr("NPNO sem strokes de audio");
         return nullptr;
+    }
 
     const size_t dirEnd = kDirectoryAt + static_cast<size_t>(strokeCount) * kRecordLen;
-    if (dirEnd > bodyLen)
+    if (dirEnd > bodyLen) {
+        setErr("Diretorio NPNO truncado ou corrompido");
         return nullptr;
+    }
 
     std::vector<uint8_t> strokeRoots;
     strokeRoots.reserve(strokeCount);
@@ -271,8 +278,18 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
             strokeRoots.push_back(note);
         }
     }
-    if (strokeRoots.size() != strokeCount)
+    if (strokeRoots.size() != strokeCount) {
+        setErr("Tabela de notas NPNO inconsistente (" + std::to_string(strokeRoots.size()) +
+               " vs " + std::to_string(strokeCount) + ")");
         return nullptr;
+    }
+
+    if (streamVer != versionEcho && streamVer != 0x450u && streamVer != 0x464u) {
+        setErr("Versao de stream CNSP nao reconhecida (" + std::to_string(streamVer) + ")");
+        return nullptr;
+    }
+
+    const bool isV6 = (streamVer >= 0x464u || contentVersion >= 600u);
 
     std::string combined = readCString(body + 0x1c, 32);
     const auto sep = combined.find('#');
@@ -310,19 +327,33 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
 
     const uint8_t targetBank = hasAttack ? 0 : infos[0].bank;
 
+    // Pre-reserve PCM buffer to eliminate multi-100MB vector reallocation spikes
+    size_t reserveSamplesTotal = 0;
+    for (const auto& st : infos) {
+        if (st.bank == targetBank && st.frames > 0 && st.blocks > 0)
+            reserveSamplesTotal += static_cast<size_t>(st.frames) * static_cast<size_t>(channels);
+    }
+
     std::vector<int16_t> masterSamples;
+    if (reserveSamplesTotal > 0 && reserveSamplesTotal < 512ULL * 1024ULL * 1024ULL) {
+        masterSamples.reserve(reserveSamplesTotal);
+    }
     std::vector<int16_t> tmpL;
     std::vector<int16_t> tmpR;
 
     // Group playable strokes by root note
     std::array<std::vector<size_t>, 128> byRoot;
+    size_t attemptedStrokes = 0;
+    size_t decodedStrokes = 0;
     for (size_t i = 0; i < infos.size(); ++i) {
         auto& st = infos[i];
         if (st.bank != targetBank || st.frames == 0 || st.blocks == 0)
             continue;
+        ++attemptedStrokes;
         if (!decodeNpnoStroke(body, bodyLen, channels, st, tmpL, tmpR))
             continue;
 
+        ++decodedStrokes;
         st.pcmStartL = static_cast<uint32_t>(masterSamples.size());
         masterSamples.insert(masterSamples.end(), tmpL.begin(), tmpL.end());
         st.pcmEndL = static_cast<uint32_t>(masterSamples.size());
@@ -336,8 +367,11 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
             byRoot[st.root].push_back(i);
     }
 
-    if (masterSamples.empty())
+    if (masterSamples.empty()) {
+        setErr("Falha ao decodificar blocos PCM NPNO (" + std::to_string(decodedStrokes) +
+               "/" + std::to_string(attemptedStrokes) + " strokes, ver=" + std::to_string(streamVer) + ")");
         return nullptr;
+    }
 
     // Build velocity windows per root (softest first -> loudest last)
     std::array<std::vector<std::pair<int, int>>, 128> rootVelRanges;
@@ -387,14 +421,12 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
     preset.preset = 0;
     preset.name = bankName;
 
-    for (uint8_t key = 0; key < 128; ++key) {
-        const uint8_t mappedRoot = body[0x8c + key];
-        if (mappedRoot == 0xffu || mappedRoot >= 128)
-            continue;
-
+    auto appendMappedKey = [&](uint8_t key, uint8_t mappedRoot) {
+        if (mappedRoot >= 128)
+            return;
         const auto& strokesForRoot = byRoot[mappedRoot];
         if (strokesForRoot.empty())
-            continue;
+            return;
 
         const int8_t ftUnits = static_cast<int8_t>(body[0x18c + key]);
         const int fineCents = static_cast<int>(std::lround(static_cast<float>(ftUnits) * 0.7f));
@@ -405,9 +437,11 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
             if (!st.decoded || st.pcmEndL <= st.pcmStartL)
                 continue;
 
+            const bool v5Muted = (!isV6 && st.trimRaw < 0);
             const float trimDb = static_cast<float>(st.trimRaw) * (isV6 ? 0.1f : 1.0f);
-            const float gainDb = std::clamp(libGainDb - trimDb, -42.0f, 12.0f);
-            const float attenGain = std::pow(10.0f, gainDb / 20.0f);
+            const float maxGainDb = isV6 ? 10.8f : 12.0f;
+            const float gainDb = std::clamp(libGainDb - trimDb, -48.0f, maxGainDb);
+            const float attenGain = v5Muted ? 0.0f : std::pow(10.0f, gainDb / 20.0f);
             const float relSec = undamped
                 ? 2.4f
                 : std::clamp(0.08f + static_cast<float>(st.noteOffFade) * 0.008f, 0.06f, 1.4f);
@@ -455,10 +489,26 @@ std::shared_ptr<const Sf2Bank> parseNpnoBody(const std::string& sourceId,
                 pushChannelZone(st.pcmStartL, st.pcmEndL, 0.0f);
             }
         }
+    };
+
+    for (uint8_t key = 0; key < 128; ++key) {
+        const uint8_t mappedRoot = body[0x8c + key];
+        if (mappedRoot == 0xffu || mappedRoot >= 128)
+            continue;
+        appendMappedKey(key, mappedRoot);
     }
 
-    if (preset.zones.empty())
+    // Fallback if keyMap at 0x8c left no zones: map each decoded root note directly
+    if (preset.zones.empty()) {
+        for (uint8_t r = 0; r < 128; ++r) {
+            appendMappedKey(r, r);
+        }
+    }
+
+    if (preset.zones.empty()) {
+        setErr("NPNO sem zonas mapeaveis no keymap");
         return nullptr;
+    }
 
     std::vector<Sf2Preset> presets;
     presets.push_back(std::move(preset));
@@ -691,9 +741,16 @@ bool decodeNsmpStroke(const uint8_t* body,
 std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
                                              uint32_t contentVersion,
                                              const uint8_t* body,
-                                             size_t bodyLen) {
-    if (contentVersion >= 500u || bodyLen < 16u)
+                                             size_t bodyLen,
+                                             std::string* outError) {
+    auto setErr = [outError](const std::string& msg) {
+        if (outError) *outError = msg;
+    };
+
+    if (contentVersion >= 500u || bodyLen < 16u) {
+        setErr("Versao NSMP nao suportada (" + std::to_string(contentVersion) + ")");
         return nullptr;
+    }
 
     const NsmpLayout layout = (contentVersion >= 400u)
         ? NsmpLayout::V4
@@ -709,7 +766,10 @@ std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
         uint32_t secVer = 0;
         uint32_t secLen = 0;
         if (layout == NsmpLayout::V2) {
-            if (sh[3] != 0) return nullptr;
+            if (sh[3] != 0) {
+                setErr("Cabecalho de secao NSMP v2 invalido");
+                return nullptr;
+            }
             tag = std::string(reinterpret_cast<const char*>(sh), 3);
             secVer = sh[4];
             secLen = readU32BE(sh + 5);
@@ -719,15 +779,19 @@ std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
             secLen = readU32BE(sh + 8);
         }
         const size_t payloadOffset = cursor + hdrSize;
-        if (secLen > bodyLen - payloadOffset)
+        if (secLen > bodyLen - payloadOffset) {
+            setErr("Secao NSMP truncada ou corrompida");
             return nullptr;
+        }
 
         sections.push_back({ std::move(tag), secVer, payloadOffset, secLen });
         cursor = payloadOffset + secLen;
     }
 
-    if (sections.empty())
+    if (sections.empty()) {
+        setErr("NSMP sem secoes validas");
         return nullptr;
+    }
 
     std::string bankName = "Nord Sample";
     const NsmpSectionSpan* mapSec = nullptr;
@@ -755,8 +819,10 @@ std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
         }
     }
 
-    if (!mapSec || stkSecs.empty())
+    if (!mapSec || stkSecs.empty()) {
+        setErr("NSMP sem secao map ou stk");
         return nullptr;
+    }
 
     uint32_t filePeak = 0;
     for (const auto* s : stkSecs) {
@@ -789,8 +855,10 @@ std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
         idRootPairs.emplace_back(dec.globalId, dec.rootKey);
     }
 
-    if (masterSamples.empty())
+    if (masterSamples.empty()) {
+        setErr("Falha ao decodificar amostras PCM NSMP");
         return nullptr;
+    }
 
     struct ParsedZoneEntry {
         const NsmpStrokeDecoded* stroke = nullptr;
@@ -985,8 +1053,10 @@ std::shared_ptr<const Sf2Bank> parseNsmpBody(const std::string& sourceId,
         }
     }
 
-    if (preset.zones.empty())
+    if (preset.zones.empty()) {
+        setErr("NSMP sem zonas validas");
         return nullptr;
+    }
 
     std::vector<Sf2Preset> presets;
     presets.push_back(std::move(preset));
@@ -1001,11 +1071,89 @@ bool NordBankDecoder::isCbinContainer(const void* data, size_t sizeBytes) noexce
     return matchFourCC(static_cast<const uint8_t*>(data), "CBIN");
 }
 
+CbinMetadata NordBankDecoder::inspectCbinHeader(const void* data, size_t sizeBytes) {
+    CbinMetadata meta;
+    if (!isCbinContainer(data, sizeBytes))
+        return meta;
+
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    meta.valid = true;
+    meta.formatTag = readCString(bytes + 0x08, 4);
+    meta.contentVersion = readU32LE(bytes + 0x14);
+
+    const uint16_t bankIdx = readU16BE(bytes + 0x0c); // fallback below if LE
+    const uint16_t bankLe = static_cast<uint16_t>(bytes[0x0c]) | (static_cast<uint16_t>(bytes[0x0d]) << 8);
+    const uint16_t locLe = static_cast<uint16_t>(bytes[0x0e]) | (static_cast<uint16_t>(bytes[0x0f]) << 8);
+    (void)bankIdx;
+    if (meta.formatTag == "ns4p") {
+        const char bankChar = static_cast<char>('A' + std::min<uint16_t>(7, bankLe));
+        meta.bankLocation = std::string(1, bankChar) + ":" + std::to_string((locLe / 8) + 1) + std::to_string((locLe % 8) + 1);
+    }
+
+    const uint32_t gen = readU32LE(bytes + 0x04);
+    const size_t bodyStart = (gen == 0u) ? 0x18u : (gen == 1u ? 0x2cu : 0u);
+    const size_t trailerLen = (gen == 0u) ? 2u : 0u;
+    if (bodyStart == 0u || sizeBytes <= bodyStart + trailerLen)
+        return meta;
+
+    const uint8_t* body = bytes + bodyStart;
+    const size_t bodyLen = sizeBytes - bodyStart - trailerLen;
+
+    if (meta.formatTag == "npno" && bodyLen >= 0x732u && matchFourCC(body, "CNSP")) {
+        std::string combined = readCString(body + 0x1c, 32);
+        const auto sep = combined.find('#');
+        meta.bankName = (sep != std::string::npos) ? combined.substr(0, sep) : combined;
+        meta.zonesCount = static_cast<size_t>(readU16BE(body + 0x620));
+    } else if (meta.formatTag == "nsmp") {
+        const NsmpLayout layout = (meta.contentVersion >= 400u)
+            ? NsmpLayout::V4
+            : (meta.contentVersion >= 300u ? NsmpLayout::V3 : NsmpLayout::V2);
+        const size_t hdrSize = (layout == NsmpLayout::V2) ? 9u : 12u;
+        size_t cursor = 0;
+        size_t stkCount = 0;
+        while (cursor + hdrSize <= bodyLen) {
+            const uint8_t* sh = body + cursor;
+            std::string tag;
+            uint32_t secLen = 0;
+            if (layout == NsmpLayout::V2) {
+                if (sh[3] != 0) break;
+                tag = std::string(reinterpret_cast<const char*>(sh), 3);
+                secLen = readU32BE(sh + 5);
+            } else {
+                tag = std::string(reinterpret_cast<const char*>(sh), 4);
+                secLen = readU32BE(sh + 8);
+            }
+            const size_t payloadOff = cursor + hdrSize;
+            if (layout == NsmpLayout::V2 && tag == "hdr" && payloadOff + 13u <= bodyLen) {
+                const auto parsedName = readCString(body + payloadOff + 12u, std::min<size_t>(32u, bodyLen - (payloadOff + 12u)));
+                if (!parsedName.empty()) meta.bankName = parsedName;
+            } else if (layout != NsmpLayout::V2 && tag == std::string("\0hdr", 4) && payloadOff + 11u <= bodyLen) {
+                const auto parsedName = readCString(body + payloadOff + 10u, std::min<size_t>(66u, bodyLen - (payloadOff + 10u)));
+                if (!parsedName.empty()) meta.bankName = parsedName;
+            } else if ((layout == NsmpLayout::V2 && tag == "stk") || (layout != NsmpLayout::V2 && tag == std::string("\0stk", 4))) {
+                ++stkCount;
+            }
+            if (secLen > bodyLen - payloadOff) break;
+            cursor = payloadOff + secLen;
+        }
+        meta.zonesCount = stkCount;
+    }
+
+    return meta;
+}
+
 std::shared_ptr<const Sf2Bank> NordBankDecoder::parseFromMemory(const std::string& sourceId,
                                                                 const void* data,
-                                                                size_t sizeBytes) {
-    if (!isCbinContainer(data, sizeBytes))
+                                                                size_t sizeBytes,
+                                                                std::string* outError) {
+    auto setErr = [outError](const std::string& msg) {
+        if (outError) *outError = msg;
+    };
+
+    if (!isCbinContainer(data, sizeBytes)) {
+        setErr("Conteiner CBIN Nord invalido");
         return nullptr;
+    }
 
     const auto* bytes = static_cast<const uint8_t*>(data);
     const uint32_t gen = readU32LE(bytes + 0x04);
@@ -1018,22 +1166,26 @@ std::shared_ptr<const Sf2Bank> NordBankDecoder::parseFromMemory(const std::strin
         bodyStart = 0x2cu;
         trailerLen = 0u;
     } else {
+        setErr("Geracao CBIN nao suportada (" + std::to_string(gen) + ")");
         return nullptr;
     }
 
-    if (sizeBytes <= bodyStart + trailerLen)
+    if (sizeBytes <= bodyStart + trailerLen) {
+        setErr("Arquivo CBIN truncado");
         return nullptr;
+    }
 
     const uint8_t* body = bytes + bodyStart;
     const size_t bodyLen = sizeBytes - bodyStart - trailerLen;
     const uint32_t version = readU32LE(bytes + 0x14);
 
     if (matchFourCC(bytes + 0x08, "npno")) {
-        return parseNpnoBody(sourceId, body, bodyLen);
+        return parseNpnoBody(sourceId, version, body, bodyLen, outError);
     }
     if (matchFourCC(bytes + 0x08, "nsmp")) {
-        return parseNsmpBody(sourceId, version, body, bodyLen);
+        return parseNsmpBody(sourceId, version, body, bodyLen, outError);
     }
+    setErr("Formato CBIN '" + readCString(bytes + 0x08, 4) + "' nao eh timbre de audio (.npno/.nsmp)");
     return nullptr;
 }
 

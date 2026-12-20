@@ -59,13 +59,15 @@ class Sf2Bank {
 public:
     static std::shared_ptr<const Sf2Bank> parseFromMemory(const std::string& sourceId,
                                                           const void* data,
-                                                          size_t sizeBytes);
+                                                          size_t sizeBytes,
+                                                          std::string* outError = nullptr);
     static std::shared_ptr<const Sf2Bank> createDecodedBank(std::string sourceId,
                                                             std::string bankName,
                                                             std::vector<int16_t> samples,
                                                             std::vector<Sf2Preset> presets);
 
     const std::string& getSourceId() const { return sourceId_; }
+    const std::string& getBankName() const { return bankName_; }
     const std::vector<int16_t>& getSamples() const { return samples_; }
     const Sf2Preset* findPreset(int bank, int preset) const;
     size_t getPresetCount() const { return presets_.size(); }
@@ -74,6 +76,11 @@ public:
         for (const auto& p : presets_)
             total += p.zones.size();
         return total;
+    }
+    size_t getEstimatedBytes() const noexcept {
+        return samples_.size() * sizeof(int16_t)
+             + sampleHeaders_.size() * sizeof(Sf2SampleHeader)
+             + presets_.size() * 128u;
     }
     bool empty() const { return presets_.empty() || samples_.empty(); }
 

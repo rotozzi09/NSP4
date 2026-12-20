@@ -15,6 +15,7 @@ struct LiveParamsSnapshot {
 
     // Organ
     bool organOn = true;
+    bool organHasSample = false;
     float organLevel = 0.86f;
     int organModel = 0;
     std::array<float, 9> drawbars { 8.f, 8.f, 8.f, 0.f, 0.f, 0.f, 0.f, 0.f, 4.f };
@@ -27,6 +28,8 @@ struct LiveParamsSnapshot {
     bool pianoOn = false;
     bool pianoLayerA = true;
     bool pianoLayerB = false;
+    bool pianoHasSampleA = false;
+    bool pianoHasSampleB = false;
     float pianoLevel = 0.72f;
     float pianoLevelA = 0.72f;
     float pianoLevelB = 0.72f;
@@ -40,6 +43,9 @@ struct LiveParamsSnapshot {
     bool synthLayerA = true;
     bool synthLayerB = false;
     bool synthLayerC = false;
+    bool synthHasSampleA = false;
+    bool synthHasSampleB = false;
+    bool synthHasSampleC = false;
     float synthLevel = 0.65f;
     float synthLevelA = 0.65f;
     float synthLevelB = 0.65f;

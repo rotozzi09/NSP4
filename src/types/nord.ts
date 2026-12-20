@@ -410,6 +410,7 @@ export interface RestoreEntry {
   sf2SourceId?: string;
   sf2Bank?: number;
   sf2Preset?: number;
+  nativePath?: string;
   skipExport?: boolean;
 }
 

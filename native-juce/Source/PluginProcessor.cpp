@@ -2,6 +2,8 @@
 #include "PluginEditor.h"
 #include <cmath>
 #include <algorithm>
+#include <cctype>
+#include <sstream>
 
 namespace {
 inline void setParamNormalized(juce::AudioProcessorValueTreeState& apvts,
@@ -10,6 +12,320 @@ inline void setParamNormalized(juce::AudioProcessorValueTreeState& apvts,
     if (auto* param = apvts.getParameter(paramId)) {
         param->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, param->convertTo0to1(rawValue)));
     }
+}
+
+int parseSfzNoteToken(const juce::String& raw) {
+    const auto s = raw.trim().toLowerCase();
+    if (s.isEmpty()) return 60;
+    bool allDigits = true;
+    for (int i = 0; i < s.length(); ++i) {
+        if (!juce::CharacterFunctions::isDigit(s[i]) && !(i == 0 && s[i] == '-')) {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits) return juce::jlimit(0, 127, s.getIntValue());
+
+    const juce::juce_wchar letter = s[0];
+    int semi = -1;
+    switch (letter) {
+        case 'c': semi = 0; break;
+        case 'd': semi = 2; break;
+        case 'e': semi = 4; break;
+        case 'f': semi = 5; break;
+        case 'g': semi = 7; break;
+        case 'a': semi = 9; break;
+        case 'b': semi = 11; break;
+        default: return 60;
+    }
+    int idx = 1;
+    if (idx < s.length() && (s[idx] == '#' || s[idx] == 's')) {
+        ++semi;
+        ++idx;
+    } else if (idx < s.length() && s[idx] == 'b') {
+        --semi;
+        ++idx;
+    }
+    const int oct = s.substring(idx).getIntValue();
+    return juce::jlimit(0, 127, (oct + 1) * 12 + semi);
+}
+
+std::shared_ptr<const nord::Sf2Bank> parseSfzNativeFile(const std::string& sourceId,
+                                                        const juce::File& sfzFile,
+                                                        std::string* outError) {
+    auto setErr = [outError](const std::string& msg) {
+        if (outError) *outError = msg;
+    };
+
+    const auto text = sfzFile.loadFileAsString();
+    if (text.isEmpty()) {
+        setErr("Arquivo SFZ vazio ou ilegivel");
+        return nullptr;
+    }
+
+    // Strip // comments line by line
+    juce::String cleaned;
+    cleaned.preallocateBytes(static_cast<size_t>(text.length()));
+    for (const auto& line : juce::StringArray::fromLines(text)) {
+        const int cIdx = line.indexOf("//");
+        cleaned += (cIdx >= 0 ? line.substring(0, cIdx) : line) + "\n";
+    }
+
+    // Simple SFZ header + opcode tokenizer (handles spaces in sample= values until next key= or <tag>)
+    struct SfzProps {
+        std::unordered_map<std::string, std::string> map;
+    };
+    SfzProps globalProps;
+    SfzProps groupProps;
+    std::vector<SfzProps> regions;
+    std::string activeHeader;
+    SfzProps currentRegion;
+
+    const std::string rawStr = cleaned.toStdString();
+    size_t pos = 0;
+    auto skipWs = [&]() {
+        while (pos < rawStr.size() && std::isspace(static_cast<unsigned char>(rawStr[pos])))
+            ++pos;
+    };
+
+    auto flushRegion = [&]() {
+        if (activeHeader == "region" && !currentRegion.map.empty()) {
+            regions.push_back(std::move(currentRegion));
+            currentRegion.map.clear();
+        }
+    };
+
+    while (pos < rawStr.size()) {
+        skipWs();
+        if (pos >= rawStr.size()) break;
+
+        if (rawStr[pos] == '<') {
+            const size_t close = rawStr.find('>', pos + 1);
+            if (close == std::string::npos) break;
+            const std::string hdr = rawStr.substr(pos + 1, close - pos - 1);
+            pos = close + 1;
+            flushRegion();
+            if (hdr == "global") {
+                activeHeader = "global";
+                groupProps.map.clear();
+            } else if (hdr == "group") {
+                activeHeader = "group";
+                groupProps = globalProps;
+            } else if (hdr == "region") {
+                activeHeader = "region";
+                currentRegion = groupProps.map.empty() ? globalProps : groupProps;
+            } else {
+                activeHeader = hdr;
+            }
+            continue;
+        }
+
+        const size_t eq = rawStr.find('=', pos);
+        if (eq == std::string::npos) break;
+        std::string key = rawStr.substr(pos, eq - pos);
+        // Trim key
+        while (!key.empty() && std::isspace(static_cast<unsigned char>(key.front()))) key.erase(key.begin());
+        while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
+        for (char& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+        pos = eq + 1;
+        // Read value up to next '<' or next whitespace followed by identifier '='
+        size_t valEnd = pos;
+        while (valEnd < rawStr.size()) {
+            if (rawStr[valEnd] == '<') break;
+            if (std::isspace(static_cast<unsigned char>(rawStr[valEnd]))) {
+                size_t probe = valEnd;
+                while (probe < rawStr.size() && std::isspace(static_cast<unsigned char>(rawStr[probe])))
+                    ++probe;
+                if (probe >= rawStr.size() || rawStr[probe] == '<') {
+                    break;
+                }
+                size_t idEnd = probe;
+                while (idEnd < rawStr.size() &&
+                       (std::isalnum(static_cast<unsigned char>(rawStr[idEnd])) || rawStr[idEnd] == '_')) {
+                    ++idEnd;
+                }
+                if (idEnd > probe && idEnd < rawStr.size() && rawStr[idEnd] == '=') {
+                    break;
+                }
+            }
+            ++valEnd;
+        }
+
+        std::string val = rawStr.substr(pos, valEnd - pos);
+        while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
+        while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();
+        pos = valEnd;
+
+        if (!key.empty()) {
+            if (activeHeader == "global") {
+                globalProps.map[key] = val;
+            } else if (activeHeader == "group") {
+                groupProps.map[key] = val;
+            } else if (activeHeader == "region") {
+                currentRegion.map[key] = val;
+            }
+        }
+    }
+    flushRegion();
+
+    if (regions.empty()) {
+        setErr("Arquivo SFZ nao contem nenhuma regiao <region>");
+        return nullptr;
+    }
+
+    juce::AudioFormatManager formatManager;
+    formatManager.registerBasicFormats();
+
+    struct LoadedSampleSpan {
+        uint32_t sampleRate = 44100;
+        uint16_t channels = 1;
+        uint32_t startL = 0, endL = 0;
+        uint32_t startR = 0, endR = 0;
+        bool valid = false;
+    };
+
+    std::vector<int16_t> masterSamples;
+    std::unordered_map<std::string, LoadedSampleSpan> sampleCache;
+    const juce::File baseDir = sfzFile.getParentDirectory();
+
+    nord::Sf2Preset preset;
+    preset.bank = 0;
+    preset.preset = 0;
+    preset.name = sfzFile.getFileNameWithoutExtension().toStdString();
+
+    size_t missingSamples = 0;
+    for (const auto& reg : regions) {
+        auto itS = reg.map.find("sample");
+        if (itS == reg.map.end() || itS->second.empty()) continue;
+
+        std::string defPath;
+        if (auto itDp = reg.map.find("default_path"); itDp != reg.map.end())
+            defPath = itDp->second;
+
+        juce::String relSample = juce::String(defPath + itS->second).replaceCharacter('\\', '/');
+        while (relSample.startsWithChar('/')) relSample = relSample.substring(1);
+
+        auto resolvedFile = baseDir.getChildFile(relSample);
+        if (!resolvedFile.existsAsFile() && !defPath.empty()) {
+            juce::String directRel = juce::String(itS->second).replaceCharacter('\\', '/');
+            resolvedFile = baseDir.getChildFile(directRel);
+        }
+        if (!resolvedFile.existsAsFile()) {
+            ++missingSamples;
+            continue;
+        }
+
+        const std::string cacheKey = resolvedFile.getFullPathName().toStdString();
+        auto cachedIt = sampleCache.find(cacheKey);
+        LoadedSampleSpan span;
+        if (cachedIt != sampleCache.end()) {
+            span = cachedIt->second;
+        } else {
+            std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(resolvedFile));
+            if (reader && reader->lengthInSamples > 0 && reader->lengthInSamples < 48000000) {
+                const int numCh = reader->numChannels >= 2 ? 2 : 1;
+                const int len = static_cast<int>(reader->lengthInSamples);
+                juce::AudioBuffer<float> tmpBuf(numCh, len);
+                if (reader->read(&tmpBuf, 0, len, 0, true, numCh == 2)) {
+                    span.sampleRate = static_cast<uint32_t>(std::max(8000.0, reader->sampleRate));
+                    span.channels = static_cast<uint16_t>(numCh);
+                    span.startL = static_cast<uint32_t>(masterSamples.size());
+                    masterSamples.reserve(masterSamples.size() + static_cast<size_t>(len) * static_cast<size_t>(numCh));
+                    const float* ch0 = tmpBuf.getReadPointer(0);
+                    for (int i = 0; i < len; ++i) {
+                        const long s16 = std::lround(juce::jlimit(-1.0f, 1.0f, ch0[i]) * 32767.0f);
+                        masterSamples.push_back(static_cast<int16_t>(juce::jlimit(-32768L, 32767L, s16)));
+                    }
+                    span.endL = static_cast<uint32_t>(masterSamples.size());
+                    if (numCh == 2) {
+                        span.startR = static_cast<uint32_t>(masterSamples.size());
+                        const float* ch1 = tmpBuf.getReadPointer(1);
+                        for (int i = 0; i < len; ++i) {
+                            const long s16 = std::lround(juce::jlimit(-1.0f, 1.0f, ch1[i]) * 32767.0f);
+                            masterSamples.push_back(static_cast<int16_t>(juce::jlimit(-32768L, 32767L, s16)));
+                        }
+                        span.endR = static_cast<uint32_t>(masterSamples.size());
+                    }
+                    span.valid = true;
+                }
+            }
+            sampleCache[cacheKey] = span;
+        }
+
+        if (!span.valid || span.endL <= span.startL) continue;
+
+        auto getStr = [&](const char* k) -> juce::String {
+            auto it = reg.map.find(k);
+            return it != reg.map.end() ? juce::String(it->second) : juce::String();
+        };
+
+        int keyLo = 0, keyHi = 127;
+        if (auto k = getStr("key"); k.isNotEmpty()) {
+            keyLo = keyHi = parseSfzNoteToken(k);
+        }
+        if (auto lk = getStr("lokey"); lk.isNotEmpty()) keyLo = parseSfzNoteToken(lk);
+        if (auto hk = getStr("hikey"); hk.isNotEmpty()) keyHi = parseSfzNoteToken(hk);
+        int rootKey = keyLo;
+        if (auto pk = getStr("pitch_keycenter"); pk.isNotEmpty()) rootKey = parseSfzNoteToken(pk);
+
+        const int velLo = getStr("lovel").isNotEmpty() ? juce::jlimit(0, 127, getStr("lovel").getIntValue()) : 0;
+        const int velHi = getStr("hivel").isNotEmpty() ? juce::jlimit(0, 127, getStr("hivel").getIntValue()) : 127;
+        const int fineTune = getStr("tune").isNotEmpty() ? getStr("tune").getIntValue() : 0;
+        const int coarseTune = getStr("transpose").isNotEmpty() ? getStr("transpose").getIntValue() : 0;
+        const float volDb = getStr("volume").isNotEmpty() ? getStr("volume").getFloatValue() : 0.0f;
+        const float attenGain = std::pow(10.0f, juce::jlimit(-48.0f, 12.0f, volDb) / 20.0f);
+        const float pan = getStr("pan").isNotEmpty() ? juce::jlimit(-1.0f, 1.0f, getStr("pan").getFloatValue() / 100.0f) : 0.0f;
+        const float atkSec = getStr("ampeg_attack").isNotEmpty() ? std::max(0.002f, getStr("ampeg_attack").getFloatValue()) : 0.002f;
+        const float relSec = getStr("ampeg_release").isNotEmpty() ? std::max(0.03f, getStr("ampeg_release").getFloatValue()) : 0.25f;
+
+        const auto loopModeStr = getStr("loop_mode").toLowerCase();
+        const uint32_t frameLen = span.endL - span.startL;
+        const uint32_t lsOff = getStr("loop_start").isNotEmpty() ? static_cast<uint32_t>(std::max(0, getStr("loop_start").getIntValue())) : 0u;
+        const uint32_t leOff = getStr("loop_end").isNotEmpty() ? static_cast<uint32_t>(std::max(0, getStr("loop_end").getIntValue())) : frameLen;
+        const bool wantLoop = (loopModeStr == "loop_continuous" || loopModeStr == "loop_sustain") && leOff > lsOff && leOff <= frameLen;
+
+        auto pushZ = [&](uint32_t sStart, uint32_t sEnd, float chPan) {
+            nord::Sf2Zone z;
+            z.keyLo = std::min(keyLo, keyHi);
+            z.keyHi = std::max(keyLo, keyHi);
+            z.velLo = std::min(velLo, velHi);
+            z.velHi = std::max(velLo, velHi);
+            z.sampleId = static_cast<int>(preset.zones.size());
+            z.sampleRate = span.sampleRate;
+            z.start = sStart;
+            z.end = sEnd;
+            z.sampleModes = wantLoop ? (loopModeStr == "loop_sustain" ? 3 : 1) : 0;
+            z.loopStart = wantLoop ? (sStart + lsOff) : sStart;
+            z.loopEnd = wantLoop ? (sStart + leOff) : sEnd;
+            z.rootKey = rootKey;
+            z.coarseTune = coarseTune;
+            z.fineTune = fineTune;
+            z.attenuationGain = attenGain;
+            z.pan = chPan;
+            z.attackSec = atkSec;
+            z.releaseSec = relSec;
+            preset.zones.push_back(std::move(z));
+        };
+
+        if (span.channels == 2 && span.endR > span.startR) {
+            pushZ(span.startL, span.endL, -1.0f);
+            pushZ(span.startR, span.endR, 1.0f);
+        } else {
+            pushZ(span.startL, span.endL, pan);
+        }
+    }
+
+    if (preset.zones.empty() || masterSamples.empty()) {
+        setErr(missingSamples > 0
+            ? "Amostras WAV/FLAC/OGG referenciadas pelo SFZ nao encontradas na pasta"
+            : "Nenhuma zona valida carregada do SFZ");
+        return nullptr;
+    }
+
+    std::vector<nord::Sf2Preset> presets;
+    presets.push_back(std::move(preset));
+    return nord::Sf2Bank::createDecodedBank(sourceId, preset.name, std::move(masterSamples), std::move(presets));
 }
 } // namespace
 
@@ -162,6 +478,7 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     s.bpm = getF("bpm");
 
     s.organOn = getB("organOn");
+    s.organHasSample = organHasSample_.load();
     s.organLevel = getF("organLevel");
     s.organModel = getI("organModel");
     s.percussion = getI("percussion");
@@ -176,6 +493,8 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     s.pianoOn = getB("pianoOn");
     s.pianoLayerA = pianoLayerA_.load();
     s.pianoLayerB = pianoLayerB_.load();
+    s.pianoHasSampleA = pianoHasSampleA_.load();
+    s.pianoHasSampleB = pianoHasSampleB_.load();
     s.pianoLevel = getF("pianoLevel");
     s.pianoLevelA = pianoLevelA_.load();
     s.pianoLevelB = pianoLevelB_.load();
@@ -188,6 +507,9 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     s.synthLayerA = synthLayerA_.load();
     s.synthLayerB = synthLayerB_.load();
     s.synthLayerC = synthLayerC_.load();
+    s.synthHasSampleA = synthHasSampleA_.load();
+    s.synthHasSampleB = synthHasSampleB_.load();
+    s.synthHasSampleC = synthHasSampleC_.load();
     s.synthLevel = getF("synthLevel");
     s.synthLevelA = synthLevelA_.load();
     s.synthLevelB = synthLevelB_.load();
@@ -428,14 +750,28 @@ void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
     synthSamplesB_.store(readBool("synthSamplesB", false));
     synthSamplesC_.store(readBool("synthSamplesC", false));
 
+    const auto pnoIdA = readStr("pianoSf2IdA");
+    const auto pnoIdB = readStr("pianoSf2IdB");
+    const auto synIdA = readStr("synthSf2IdA");
+    const auto synIdB = readStr("synthSf2IdB");
+    const auto synIdC = readStr("synthSf2IdC");
+    const auto orgId  = readStr("organSf2Id");
+
+    pianoHasSampleA_.store(!pnoIdA.empty());
+    pianoHasSampleB_.store(!pnoIdB.empty());
+    synthHasSampleA_.store(!synIdA.empty());
+    synthHasSampleB_.store(!synIdB.empty());
+    synthHasSampleC_.store(!synIdC.empty());
+    organHasSample_.store(!orgId.empty());
+
     {
         const juce::ScopedLock lock(sf2RegistryLock_);
-        desiredSf2Slots_[0] = { readStr("pianoSf2IdA"), readInt("pianoSf2BankA", 0), readInt("pianoSf2PresetA", 0) };
-        desiredSf2Slots_[1] = { readStr("pianoSf2IdB"), readInt("pianoSf2BankB", 0), readInt("pianoSf2PresetB", 0) };
-        desiredSf2Slots_[2] = { readStr("synthSf2IdA"), readInt("synthSf2BankA", 0), readInt("synthSf2PresetA", 0) };
-        desiredSf2Slots_[3] = { readStr("synthSf2IdB"), readInt("synthSf2BankB", 0), readInt("synthSf2PresetB", 0) };
-        desiredSf2Slots_[4] = { readStr("synthSf2IdC"), readInt("synthSf2BankC", 0), readInt("synthSf2PresetC", 0) };
-        desiredSf2Slots_[5] = { readStr("organSf2Id"),  readInt("organSf2Bank", 0),  readInt("organSf2Preset", 0) };
+        desiredSf2Slots_[0] = { pnoIdA, readInt("pianoSf2BankA", 0), readInt("pianoSf2PresetA", 0) };
+        desiredSf2Slots_[1] = { pnoIdB, readInt("pianoSf2BankB", 0), readInt("pianoSf2PresetB", 0) };
+        desiredSf2Slots_[2] = { synIdA, readInt("synthSf2BankA", 0), readInt("synthSf2PresetA", 0) };
+        desiredSf2Slots_[3] = { synIdB, readInt("synthSf2BankB", 0), readInt("synthSf2PresetB", 0) };
+        desiredSf2Slots_[4] = { synIdC, readInt("synthSf2BankC", 0), readInt("synthSf2PresetC", 0) };
+        desiredSf2Slots_[5] = { orgId,  readInt("organSf2Bank", 0),  readInt("organSf2Preset", 0) };
     }
     refreshSf2LayerBindings();
 }
@@ -485,8 +821,17 @@ void NordStage4Processor::evictSf2LruLocked(std::vector<std::string>& evictedOut
         return false;
     };
 
+    auto totalBytes = [this]() -> size_t {
+        size_t sum = 0;
+        for (const auto& kv : sf2Registry_) {
+            if (kv.second) sum += kv.second->getEstimatedBytes();
+        }
+        return sum;
+    };
+
     size_t i = 0;
-    while (sf2Registry_.size() > kMaxCachedSf2Banks && i < sf2LruOrder_.size()) {
+    while ((sf2Registry_.size() > kMaxCachedSf2Banks || totalBytes() > kMaxCachedSf2Bytes) &&
+           i < sf2LruOrder_.size()) {
         const std::string candidate = sf2LruOrder_[i];
         if (isSlotActive(candidate)) {
             ++i;
@@ -629,6 +974,56 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
         return;
     }
 
+    emitSf2Status(key, "loading");
+    launchAsyncParseTask(key, std::move(rawData));
+}
+
+void NordStage4Processor::sf2UploadCancel(const juce::String& sourceId) {
+    const auto key = sourceId.toStdString();
+    if (key.empty()) return;
+    const juce::ScopedLock lock(sf2RegistryLock_);
+    sf2PendingUploads_.erase(key);
+    sf2ExpectedSizes_.erase(key);
+    sf2CorruptUploads_.erase(key);
+}
+
+void NordStage4Processor::sf2LoadNativeFile(const juce::String& sourceId, const juce::String& filePath) {
+    const auto key = sourceId.toStdString();
+    if (key.empty() || filePath.isEmpty()) return;
+
+    {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        auto it = sf2Registry_.find(key);
+        if (it != sf2Registry_.end() && it->second) {
+            touchSf2LruLocked(key);
+            const size_t pc = it->second->getPresetCount();
+            const size_t zc = it->second->getTotalZoneCount();
+            refreshSf2LayerBindings();
+            emitSf2Status(key, "loaded", nullptr, pc, zc);
+            return;
+        }
+        if (sf2ParsingIds_.find(key) != sf2ParsingIds_.end()) {
+            emitSf2Status(key, "loading");
+            return;
+        }
+    }
+
+    const juce::File targetFile(filePath);
+    if (!targetFile.existsAsFile()) {
+        emitSf2Status(key, "failed", ("Arquivo nao encontrado: " + targetFile.getFileName()).toRawUTF8());
+        return;
+    }
+
+    {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        sf2PendingUploads_.erase(key);
+        sf2ExpectedSizes_.erase(key);
+        sf2CorruptUploads_.erase(key);
+        sf2ParsingIds_.insert(key);
+    }
+
+    emitSf2Status(key, "loading");
+
     auto alive = aliveFlag_;
     auto doneFlag = std::make_shared<std::atomic<bool>>(false);
     std::vector<Sf2WorkerTask> finished;
@@ -650,8 +1045,21 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
 
     Sf2WorkerTask newTask;
     newTask.done = doneFlag;
-    newTask.thread = std::thread([this, alive, doneFlag, key, raw = std::move(rawData)]() {
-        auto bank = nord::Sf2Bank::parseFromMemory(key, raw.getData(), raw.getSize());
+    newTask.thread = std::thread([this, alive, doneFlag, key, targetFile]() {
+        std::string parseError;
+        std::shared_ptr<const nord::Sf2Bank> bank;
+
+        if (targetFile.hasFileExtension(".sfz")) {
+            bank = parseSfzNativeFile(key, targetFile, &parseError);
+        } else {
+            juce::MemoryBlock rawData;
+            if (!targetFile.loadFileAsData(rawData) || rawData.getSize() < 24) {
+                parseError = "Falha ao ler arquivo do disco";
+            } else {
+                bank = nord::Sf2Bank::parseFromMemory(key, rawData.getData(), rawData.getSize(), &parseError);
+            }
+        }
+
         if (alive->load()) {
             if (bank) {
                 const size_t presetCount = bank->getPresetCount();
@@ -679,10 +1087,78 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
                     const juce::ScopedLock lock(sf2RegistryLock_);
                     sf2ParsingIds_.erase(key);
                 }
-                juce::MessageManager::callAsync([this, alive, key]() {
+                const std::string errCopy = parseError.empty() ? "parse_error" : parseError;
+                juce::MessageManager::callAsync([this, alive, key, errCopy]() {
                     if (!alive->load())
                         return;
-                    emitSf2Status(key, "failed", "parse_error");
+                    emitSf2Status(key, "failed", errCopy.c_str());
+                });
+            }
+        }
+        doneFlag->store(true, std::memory_order_release);
+    });
+
+    const juce::ScopedLock wLock(sf2WorkerLock_);
+    sf2WorkerThreads_.push_back(std::move(newTask));
+}
+
+void NordStage4Processor::launchAsyncParseTask(const std::string& key, juce::MemoryBlock rawData) {
+    auto alive = aliveFlag_;
+    auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+    std::vector<Sf2WorkerTask> finished;
+    {
+        const juce::ScopedLock wLock(sf2WorkerLock_);
+        for (auto it = sf2WorkerThreads_.begin(); it != sf2WorkerThreads_.end(); ) {
+            if (it->done && it->done->load(std::memory_order_acquire)) {
+                finished.push_back(std::move(*it));
+                it = sf2WorkerThreads_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& task : finished) {
+        if (task.thread.joinable())
+            task.thread.join();
+    }
+
+    Sf2WorkerTask newTask;
+    newTask.done = doneFlag;
+    newTask.thread = std::thread([this, alive, doneFlag, key, raw = std::move(rawData)]() {
+        std::string parseError;
+        auto bank = nord::Sf2Bank::parseFromMemory(key, raw.getData(), raw.getSize(), &parseError);
+        if (alive->load()) {
+            if (bank) {
+                const size_t presetCount = bank->getPresetCount();
+                const size_t zoneCount = bank->getTotalZoneCount();
+                std::vector<std::string> evicted;
+                {
+                    const juce::ScopedLock lock(sf2RegistryLock_);
+                    sf2ParsingIds_.erase(key);
+                    sf2Registry_[key] = std::move(bank);
+                    touchSf2LruLocked(key);
+                    evictSf2LruLocked(evicted);
+                }
+
+                juce::MessageManager::callAsync([this, alive, key, presetCount, zoneCount, evicted = std::move(evicted)]() {
+                    if (!alive->load())
+                        return;
+                    refreshSf2LayerBindings();
+                    emitSf2Status(key, "loaded", nullptr, presetCount, zoneCount);
+                    for (const auto& ev : evicted) {
+                        emitSf2Status(ev, "evicted");
+                    }
+                });
+            } else {
+                {
+                    const juce::ScopedLock lock(sf2RegistryLock_);
+                    sf2ParsingIds_.erase(key);
+                }
+                const std::string errCopy = parseError.empty() ? "parse_error" : parseError;
+                juce::MessageManager::callAsync([this, alive, key, errCopy]() {
+                    if (!alive->load())
+                        return;
+                    emitSf2Status(key, "failed", errCopy.c_str());
                 });
             }
         }

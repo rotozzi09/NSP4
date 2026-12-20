@@ -284,27 +284,34 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
     updateArpeggiator(numSamples, params);
 
     const bool organSf2Active = params.organOn && audioSf2Targets_[5].bankPtr != nullptr;
+    const bool needOrganSynth = params.organOn && !params.organHasSample && !organSf2Active;
 
     const bool pianoSf2A = params.pianoOn && params.pianoLayerA && audioSf2Targets_[0].bankPtr != nullptr;
     const bool pianoSf2B = params.pianoOn && params.pianoLayerB && audioSf2Targets_[1].bankPtr != nullptr;
+    const bool pianoExpectA = params.pianoLayerA && params.pianoHasSampleA;
+    const bool pianoExpectB = params.pianoLayerB && params.pianoHasSampleB;
     const bool needPianoFallback = params.pianoOn &&
-                                   ((params.pianoLayerA && !pianoSf2A) || (params.pianoLayerB && !pianoSf2B));
+                                   ((params.pianoLayerA && !pianoExpectA && !pianoSf2A) ||
+                                    (params.pianoLayerB && !pianoExpectB && !pianoSf2B));
     const float pianoFallbackLevel = params.pianoOn
-        ? ((params.pianoLayerA && !pianoSf2A ? params.pianoLevelA : 0.0f) +
-           (params.pianoLayerB && !pianoSf2B ? params.pianoLevelB : 0.0f))
+        ? ((params.pianoLayerA && !pianoExpectA && !pianoSf2A ? params.pianoLevelA : 0.0f) +
+           (params.pianoLayerB && !pianoExpectB && !pianoSf2B ? params.pianoLevelB : 0.0f))
         : 0.0f;
 
     const bool synthSf2A = params.synthOn && params.synthLayerA && params.synthSamplesA && audioSf2Targets_[2].bankPtr != nullptr;
     const bool synthSf2B = params.synthOn && params.synthLayerB && params.synthSamplesB && audioSf2Targets_[3].bankPtr != nullptr;
     const bool synthSf2C = params.synthOn && params.synthLayerC && params.synthSamplesC && audioSf2Targets_[4].bankPtr != nullptr;
+    const bool synthExpectA = params.synthLayerA && params.synthSamplesA && params.synthHasSampleA;
+    const bool synthExpectB = params.synthLayerB && params.synthSamplesB && params.synthHasSampleB;
+    const bool synthExpectC = params.synthLayerC && params.synthSamplesC && params.synthHasSampleC;
     const bool needSynthFallback = params.synthOn &&
-                                   ((params.synthLayerA && !synthSf2A) ||
-                                    (params.synthLayerB && !synthSf2B) ||
-                                    (params.synthLayerC && !synthSf2C));
+                                   ((params.synthLayerA && !synthExpectA && !synthSf2A) ||
+                                    (params.synthLayerB && !synthExpectB && !synthSf2B) ||
+                                    (params.synthLayerC && !synthExpectC && !synthSf2C));
     const float synthFallbackLevel = params.synthOn
-        ? ((params.synthLayerA && !synthSf2A ? params.synthLevelA : 0.0f) +
-           (params.synthLayerB && !synthSf2B ? params.synthLevelB : 0.0f) +
-           (params.synthLayerC && !synthSf2C ? params.synthLevelC : 0.0f))
+        ? ((params.synthLayerA && !synthExpectA && !synthSf2A ? params.synthLevelA : 0.0f) +
+           (params.synthLayerB && !synthExpectB && !synthSf2B ? params.synthLevelB : 0.0f) +
+           (params.synthLayerC && !synthExpectC && !synthSf2C ? params.synthLevelC : 0.0f))
         : 0.0f;
 
     if (static_cast<size_t>(numSamples) > sf2PianoL_.size()) {
@@ -388,8 +395,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
 
             const double baseHz = midiToHz(v.midiNote);
 
-            // --- 1. ORGAN SECTION (built-in drawbars only when no Organ SF2 is active) ---
-            if (params.organOn && !organSf2Active) {
+            // --- 1. ORGAN SECTION (built-in drawbars only when no Organ SF2 is active/configured) ---
+            if (needOrganSynth) {
                 float orgSum = 0.0f;
                 for (int d = 0; d < 9; ++d) {
                     const float g = dbGains[static_cast<size_t>(d)];
@@ -518,8 +525,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 }
             }
 
-            const bool pianoActive = params.pianoOn && v.pianoEnv > 0.0005f;
-            const bool synthActive = params.synthOn && v.synthEnv > 0.0005f;
+            const bool pianoActive = needPianoFallback && v.pianoEnv > 0.0005f;
+            const bool synthActive = needSynthFallback && v.synthEnv > 0.0005f;
             if (!v.held && !sustainPedalDown_ && !pianoActive && !synthActive) {
                 v.active = false;
                 v.pianoEnv = 0.0f;
@@ -533,8 +540,12 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         rotaryLfoPhase_ += static_cast<double>(rotaryCurrentHz_) / sampleRate_;
         if (rotaryLfoPhase_ >= 1.0) rotaryLfoPhase_ -= 1.0;
 
-        float orgL = organSf2Active ? sf2OrganL_[static_cast<size_t>(s)] : (organSample * params.organLevel);
-        float orgR = organSf2Active ? sf2OrganR_[static_cast<size_t>(s)] : (organSample * params.organLevel);
+        float orgL = organSf2Active
+            ? sf2OrganL_[static_cast<size_t>(s)]
+            : (needOrganSynth ? organSample * params.organLevel : 0.0f);
+        float orgR = organSf2Active
+            ? sf2OrganR_[static_cast<size_t>(s)]
+            : (needOrganSynth ? organSample * params.organLevel : 0.0f);
         if (params.rotaryOn && params.organOn) {
             const float driveGain = 1.0f + params.rotaryDrive * 2.8f;
             orgL = fastTanh(orgL * driveGain) / std::max(1.0f, driveGain * 0.55f);

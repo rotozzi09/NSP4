@@ -5,10 +5,13 @@ import {
   LiveMidiConfig,
   MidiControllerMapping,
   NordProgram,
+  OrganState,
   PianoLayerId,
+  PianoState,
   RestoreArchiveData,
   RestoreEntry,
   SynthLayerId,
+  SynthState,
   TimbreCategory,
 } from '../types/nord';
 import {
@@ -18,7 +21,9 @@ import {
   NativeAudioDeviceInfo,
   NativeMidiPortInfo,
 } from '../audio/nativeBridge';
-import { isJuceNativeRuntime } from '../audio/juceBridge';
+import { isJuceNativeRuntime, juceTimbreBridge } from '../audio/juceBridge';
+import { resolvePianoLayer } from '../utils/pianoLayers';
+import { resolveSynthLayer } from '../utils/synthLayers';
 import {
   buildRestoreArchiveBlobAsync,
   createEmptyRestoreArchive,
@@ -32,6 +37,13 @@ import {
   TIMBRE_CATEGORIES,
 } from '../utils/restoreArchive';
 import { isCompanionAudioFileName, timbreFileStore } from '../utils/timbreFileStore';
+
+export interface SampleBankStatusInfo {
+  status: 'loading' | 'loaded' | 'failed' | 'evicted' | 'missing';
+  zones?: number;
+  presets?: number;
+  reason?: string;
+}
 
 type MenuTab = 'restore' | 'audio' | 'midi';
 type EntryFilter = 'all' | 'organ' | 'piano-a' | 'piano-b' | 'synth' | 'program' | 'added';
@@ -48,7 +60,12 @@ interface MenuModalProps {
   onEnterPanelMidiLearn: () => void;
   lastMidiMonitor: string;
   sf2StatusNotice?: { kind: 'info' | 'ok' | 'error'; text: string } | null;
+  sf2StatusesById?: Record<string, SampleBankStatusInfo>;
   organEnabled?: boolean;
+  organState?: OrganState;
+  pianoState?: PianoState;
+  synthState?: SynthState;
+  onToggleSectionEnabled?: (sec: 'organ' | 'piano' | 'synth', enabled: boolean) => void;
   restoreArchive: RestoreArchiveData | null;
   programs: NordProgram[];
   onSetPrograms: (programs: NordProgram[]) => void;
@@ -93,7 +110,12 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onEnterPanelMidiLearn,
   lastMidiMonitor,
   sf2StatusNotice,
+  sf2StatusesById = {},
   organEnabled = false,
+  organState,
+  pianoState,
+  synthState,
+  onToggleSectionEnabled,
   restoreArchive,
   programs,
   onSetPrograms,
@@ -117,6 +139,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   useEffect(() => {
     setTargetSynthCh(activeSynthLayer);
   }, [activeSynthLayer]);
+
+  useEffect(() => {
+    setStatusMsg((curr) => (curr && curr.startsWith('Abrindo seletor nativo') ? null : curr));
+  }, [restoreArchive]);
 
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const timbreInputRef = useRef<HTMLInputElement>(null);
@@ -539,7 +565,16 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     </select>
                     <button
                       type="button"
-                      onClick={() => timbreInputRef.current?.click()}
+                      onClick={() => {
+                        if (juceActive) {
+                          juceTimbreBridge.browseFiles(selectedCategory);
+                          setStatusMsg(
+                            `Abrindo seletor nativo de arquivos (${getTimbreCategoryMeta(selectedCategory).label})...`
+                          );
+                        } else {
+                          timbreInputRef.current?.click();
+                        }
+                      }}
                       className="shrink-0 rounded border border-[#3a5985] bg-[#1d395e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
                       title={`Importar arquivo(s) avulso(s) em ${getTimbreCategoryMeta(selectedCategory).label}`}
                     >
@@ -547,7 +582,16 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => folderInputRef.current?.click()}
+                      onClick={() => {
+                        if (juceActive) {
+                          juceTimbreBridge.browseFolder(selectedCategory);
+                          setStatusMsg(
+                            `Abrindo seletor nativo de pasta (${getTimbreCategoryMeta(selectedCategory).label})...`
+                          );
+                        } else {
+                          folderInputRef.current?.click();
+                        }
+                      }}
                       className="shrink-0 rounded border border-[#4c6b9a] bg-[#244a7a] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f5d96]"
                       title={`Importar pasta completa em ${getTimbreCategoryMeta(selectedCategory).label}`}
                     >
@@ -647,6 +691,163 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Active Engine Channels Strip */}
+              {(organState || pianoState || synthState) && (
+                <div className="grid grid-cols-1 gap-2 rounded border border-[#2b303a] bg-[#151820] p-2.5 md:grid-cols-3">
+                  {(() => {
+                    const entryByName = new Map<string, RestoreEntry>();
+                    for (const e of restoreArchive?.entries ?? []) {
+                      if (e.sf2SourceId) entryByName.set(e.name, e);
+                    }
+                    const renderBankBadge = (timbreName: string | undefined) => {
+                      if (!timbreName) return null;
+                      const matched = entryByName.get(timbreName);
+                      if (!matched?.sf2SourceId) return null;
+                      const st = sf2StatusesById[matched.sf2SourceId];
+                      if (!st) {
+                        return (
+                          <span className="rounded bg-[#262b36] px-1.5 py-0.5 text-[9.5px] text-[#9fb0c7]">
+                            Aguardando leitura
+                          </span>
+                        );
+                      }
+                      if (st.status === 'loaded') {
+                        return (
+                          <span className="rounded bg-[#123d24] px-1.5 py-0.5 text-[9.5px] font-bold text-[#7df0a9]">
+                            PCM Real · {st.zones ?? 0} zonas
+                          </span>
+                        );
+                      }
+                      if (st.status === 'loading') {
+                        return (
+                          <span className="rounded bg-[#1b3454] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#93c5fd]">
+                            Carregando PCM...
+                          </span>
+                        );
+                      }
+                      if (st.status === 'failed') {
+                        return (
+                          <span
+                            className="rounded bg-[#4c151b] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#fca5a5]"
+                            title={st.reason}
+                          >
+                            Erro: {st.reason || 'falha'}
+                          </span>
+                        );
+                      }
+                      return null;
+                    };
+
+                    const pA = pianoState ? resolvePianoLayer(pianoState, 'A') : null;
+                    const pB = pianoState ? resolvePianoLayer(pianoState, 'B') : null;
+                    const sA = synthState ? resolveSynthLayer(synthState, 'A') : null;
+                    const sB = synthState ? resolveSynthLayer(synthState, 'B') : null;
+                    const sC = synthState ? resolveSynthLayer(synthState, 'C') : null;
+
+                    return (
+                      <>
+                        {/* Organ */}
+                        <div className="flex flex-col gap-1 rounded border border-[#292f3b] bg-[#111318] p-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-[#fde68a]">O R · Organ</span>
+                            {organState && onToggleSectionEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleSectionEnabled('organ', !organState.enabled)}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  organState.enabled
+                                    ? 'bg-[#b1121a] text-white'
+                                    : 'bg-[#262b34] text-[#8f98a6]'
+                                }`}
+                              >
+                                {organState.enabled ? 'ON' : 'OFF'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] text-[#d5dae2]">
+                            <span className="truncate">
+                              {organState?.presetName || (organState?.enabled ? `${organState.model} Drawbars` : 'Silenciado')}
+                            </span>
+                            {renderBankBadge(organState?.presetName)}
+                          </div>
+                        </div>
+
+                        {/* Piano A/B */}
+                        <div className="flex flex-col gap-1 rounded border border-[#292f3b] bg-[#111318] p-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-[#93c5fd]">P A / P B · Piano</span>
+                            {pianoState && onToggleSectionEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleSectionEnabled('piano', !pianoState.enabled)}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  pianoState.enabled
+                                    ? 'bg-[#b1121a] text-white'
+                                    : 'bg-[#262b34] text-[#8f98a6]'
+                                }`}
+                              >
+                                {pianoState.enabled ? 'ON' : 'OFF'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] text-[#d5dae2]">
+                            <span className="truncate">
+                              A: {pianoState?.layerA ? pA?.modelName || 'Vazio' : 'Off'}
+                            </span>
+                            {pianoState?.layerA && renderBankBadge(pA?.modelName)}
+                          </div>
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] text-[#d5dae2]">
+                            <span className="truncate">
+                              B: {pianoState?.layerB ? pB?.modelName || 'Vazio' : 'Off'}
+                            </span>
+                            {pianoState?.layerB && renderBankBadge(pB?.modelName)}
+                          </div>
+                        </div>
+
+                        {/* Synth A/B/C */}
+                        <div className="flex flex-col gap-1 rounded border border-[#292f3b] bg-[#111318] p-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-[#7df0a9]">S A/B/C · Synth</span>
+                            {synthState && onToggleSectionEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleSectionEnabled('synth', !synthState.enabled)}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  synthState.enabled
+                                    ? 'bg-[#b1121a] text-white'
+                                    : 'bg-[#262b34] text-[#8f98a6]'
+                                }`}
+                              >
+                                {synthState.enabled ? 'ON' : 'OFF'}
+                              </button>
+                            )}
+                          </div>
+                          {(
+                            [
+                              ['A', synthState?.layerA, sA],
+                              ['B', synthState?.layerB, sB],
+                              ['C', synthState?.layerC, sC],
+                            ] as const
+                          ).map(([lbl, active, cfg]) =>
+                            active ? (
+                              <div
+                                key={lbl}
+                                className="flex items-center justify-between gap-1 text-[10.5px] text-[#d5dae2]"
+                              >
+                                <span className="truncate">
+                                  {lbl}: {cfg?.samplesMode ? cfg.presetName || 'Sem sample' : cfg?.wave || 'Analog'}
+                                </span>
+                                {cfg?.samplesMode && renderBankBadge(cfg.presetName)}
+                              </div>
+                            ) : null
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
 
               {/* Synth A / B / C Channel Banks Strip */}
               {(synthChannelTimbres.A.length > 0 ||
@@ -791,6 +992,34 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                   {entry.zonesCount} regiões
                                 </span>
                               )}
+                              {entry.sf2SourceId && sf2StatusesById[entry.sf2SourceId] && (() => {
+                                const st = sf2StatusesById[entry.sf2SourceId!];
+                                if (st.status === 'loaded') {
+                                  return (
+                                    <span className="ml-2 rounded bg-[#123d24] px-1.5 py-0.5 text-[9.5px] font-bold text-[#7df0a9]">
+                                      Carregado · {st.zones ?? 0} zonas
+                                    </span>
+                                  );
+                                }
+                                if (st.status === 'loading') {
+                                  return (
+                                    <span className="ml-2 rounded bg-[#1b3454] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#93c5fd]">
+                                      Carregando PCM...
+                                    </span>
+                                  );
+                                }
+                                if (st.status === 'failed') {
+                                  return (
+                                    <span
+                                      className="ml-2 rounded bg-[#4c151b] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#fca5a5]"
+                                      title={st.reason}
+                                    >
+                                      Erro: {st.reason || 'falha'}
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                             </td>
                             <td className="px-3 py-1.5 font-mono text-[11px] text-[#8d95a3]">
                               {entry.archivePath}
@@ -1061,7 +1290,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 </div>
 
                 <div className="rounded border border-[#2c3442] bg-[#13171e] p-2.5 text-[11px] text-[#98a6b9]">
-                  Para gerar os executáveis nativos offline com CoreAudio (macOS) e ASIO/WASAPI (Windows) usando o motor Rust do <strong>ymatrix1/nd-matrix-1</strong>, consulte <code>NATIVE_BUILD.md</code> na raiz do projeto.
+                  Motor nativo C++ / JUCE para macOS (CoreAudio + AU/VST3) e Windows (ASIO/WASAPI + VST3) com leitura direta de <code>.npno</code>, <code>.nsmp4</code>, <code>.nsmp3</code>, <code>.nsmp</code>, <code>.sf2</code>, <code>.sf3</code> e <code>.sfz</code> direto do disco.
                 </div>
               </div>
             </div>

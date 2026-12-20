@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -23,6 +25,177 @@ juce::String normalizeResourcePath(const juce::String& rawUrl) {
         path = "index.html";
 
     return path;
+}
+
+bool isSupportedTimbreExtension(const juce::File& f) {
+    const auto ext = f.getFileExtension().toLowerCase();
+    return ext == ".npno" || ext == ".nsmp4" || ext == ".nsmp3" || ext == ".nsmp" ||
+           ext == ".sf2" || ext == ".sf3" || ext == ".sfz" ||
+           ext == ".ns4p" || ext == ".ns4l" || ext == ".ns4y" || ext == ".ns4n" || ext == ".ns4o";
+}
+
+juce::String slugifyAscii(const juce::String& input) {
+    juce::String out;
+    for (int i = 0; i < input.length(); ++i) {
+        const auto c = input[i];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            out += c;
+        } else if (c >= 'A' && c <= 'Z') {
+            out += static_cast<juce::juce_wchar>(c + 32);
+        } else {
+            out += '_';
+        }
+    }
+    return out;
+}
+
+std::string readFixedAsciiSpan(const uint8_t* p, size_t maxLen) {
+    size_t len = 0;
+    while (len < maxLen && p[len] != 0) ++len;
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        if (p[i] >= 32 && p[i] <= 126)
+            out.push_back(static_cast<char>(p[i]));
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+uint16_t readU16LeBytes(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t readU32LeBytes(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+struct QuickSf2HeaderInfo {
+    std::string bankName;
+    bool isCompressedSf3 = false;
+    struct PresetInfo { int bank; int preset; std::string name; };
+    std::vector<PresetInfo> presets;
+};
+
+QuickSf2HeaderInfo inspectSf2HeaderStream(const juce::File& file) {
+    QuickSf2HeaderInfo info;
+    std::unique_ptr<juce::FileInputStream> in(file.createInputStream());
+    if (!in || !in->openedOk()) return info;
+
+    const int64_t fileSize = in->getTotalLength();
+    if (fileSize < 24) return info;
+
+    uint8_t head[12] {};
+    if (in->read(head, 12) != 12) return info;
+    if (std::memcmp(head, "RIFF", 4) != 0 || std::memcmp(head + 8, "sfbk", 4) != 0)
+        return info;
+
+    int64_t cursor = 12;
+    int guard = 0;
+    while (cursor + 8 <= fileSize && guard++ < 64) {
+        in->setPosition(cursor);
+        uint8_t hdr[12] {};
+        const int readN = in->read(hdr, static_cast<int>(std::min<int64_t>(12, fileSize - cursor)));
+        if (readN < 8) break;
+
+        const uint32_t size = readU32LeBytes(hdr + 4);
+        const int64_t payloadStart = cursor + 8;
+        const int64_t payloadEnd = std::min(fileSize, payloadStart + static_cast<int64_t>(size));
+
+        if (std::memcmp(hdr, "LIST", 4) == 0 && readN >= 12) {
+            if (std::memcmp(hdr + 8, "INFO", 4) == 0 && size <= 1024u * 1024u) {
+                const int infoLen = static_cast<int>(std::max<int64_t>(0, payloadEnd - (payloadStart + 4)));
+                if (infoLen > 0) {
+                    std::vector<uint8_t> buf(static_cast<size_t>(infoLen));
+                    in->setPosition(payloadStart + 4);
+                    if (in->read(buf.data(), infoLen) == infoLen) {
+                        size_t sub = 0;
+                        while (sub + 8 <= buf.size()) {
+                            const uint32_t subSz = readU32LeBytes(buf.data() + sub + 4);
+                            if (std::memcmp(buf.data() + sub, "INAM", 4) == 0 && sub + 8 + subSz <= buf.size()) {
+                                info.bankName = readFixedAsciiSpan(buf.data() + sub + 8, subSz);
+                            } else if (std::memcmp(buf.data() + sub, "ifil", 4) == 0 && subSz >= 2 && sub + 10 <= buf.size()) {
+                                if (readU16LeBytes(buf.data() + sub + 8) >= 3)
+                                    info.isCompressedSf3 = true;
+                            }
+                            const size_t adv = 8u + static_cast<size_t>(subSz) + (subSz & 1u);
+                            if (adv == 0) break;
+                            sub += adv;
+                        }
+                    }
+                }
+            } else if (std::memcmp(hdr + 8, "sdta", 4) == 0) {
+                int64_t sub = payloadStart + 4;
+                int subGuard = 0;
+                while (sub + 8 <= payloadEnd && subGuard++ < 16) {
+                    in->setPosition(sub);
+                    uint8_t sh[12] {};
+                    const int sRead = in->read(sh, static_cast<int>(std::min<int64_t>(12, payloadEnd - sub)));
+                    if (sRead < 8) break;
+                    const uint32_t subSz = readU32LeBytes(sh + 4);
+                    if (std::memcmp(sh, "smpl", 4) == 0) {
+                        if (sRead >= 12 && std::memcmp(sh + 8, "OggS", 4) == 0)
+                            info.isCompressedSf3 = true;
+                        break;
+                    }
+                    const int64_t adv = 8 + static_cast<int64_t>(subSz) + (subSz & 1u);
+                    if (adv <= 8) break;
+                    sub += adv;
+                }
+            } else if (std::memcmp(hdr + 8, "pdta", 4) == 0) {
+                int64_t sub = payloadStart + 4;
+                int subGuard = 0;
+                while (sub + 8 <= payloadEnd && subGuard++ < 32) {
+                    in->setPosition(sub);
+                    uint8_t sh[8] {};
+                    if (in->read(sh, 8) != 8) break;
+                    const uint32_t subSz = readU32LeBytes(sh + 4);
+                    if (std::memcmp(sh, "phdr", 4) == 0 && subSz >= 38u && subSz <= 2u * 1024u * 1024u) {
+                        std::vector<uint8_t> phdr(subSz);
+                        if (in->read(phdr.data(), static_cast<int>(subSz)) == static_cast<int>(subSz)) {
+                            const size_t cnt = phdr.size() / 38u;
+                            for (size_t i = 0; i + 1 < cnt; ++i) {
+                                const uint8_t* p = phdr.data() + i * 38u;
+                                const auto pName = readFixedAsciiSpan(p, 20);
+                                if (pName.empty() || pName == "EOP") continue;
+                                const int preset = static_cast<int>(readU16LeBytes(p + 20));
+                                const int bank = static_cast<int>(readU16LeBytes(p + 22));
+                                info.presets.push_back({ bank, preset, pName });
+                            }
+                        }
+                        break;
+                    }
+                    const int64_t adv = 8 + static_cast<int64_t>(subSz) + (subSz & 1u);
+                    if (adv <= 8) break;
+                    sub += adv;
+                }
+            }
+        }
+
+        const int64_t adv = 8 + static_cast<int64_t>(size) + (size & 1u);
+        if (adv <= 8) break;
+        cursor += adv;
+    }
+
+    std::sort(info.presets.begin(), info.presets.end(), [](const auto& a, const auto& b) {
+        return a.bank != b.bank ? a.bank < b.bank : a.preset < b.preset;
+    });
+    return info;
+}
+
+size_t countSfzRegionsQuick(const juce::File& file) {
+    if (file.getSize() > 4 * 1024 * 1024) return 0;
+    const auto text = file.loadFileAsString().toLowerCase();
+    size_t count = 0;
+    int pos = 0;
+    while ((pos = text.indexOf(pos, "<region>")) >= 0) {
+        ++count;
+        pos += 8;
+    }
+    return count;
 }
 } // namespace
 
@@ -54,7 +227,13 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
 }
 
 NordStage4Editor::~NordStage4Editor() {
+    aliveFlag_->store(false);
     stopTimer();
+    timbreChooser_.reset();
+    for (auto& t : scanThreads_) {
+        if (t.joinable()) t.join();
+    }
+    scanThreads_.clear();
     processorRef_.setSf2StatusCallback(nullptr);
     processorRef_.getPluginHostRack().setStateCallback(nullptr);
     webBrowser_.reset();
@@ -193,6 +372,23 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
             const auto sourceId = payload.getProperty("sourceId", "").toString();
             processorRef_.sf2UploadCommit(sourceId);
         })
+        .withEventListener("sf2UploadCancel", [this](const juce::var& payload) {
+            const auto sourceId = payload.getProperty("sourceId", "").toString();
+            processorRef_.sf2UploadCancel(sourceId);
+        })
+        .withEventListener("sf2LoadNativeFile", [this](const juce::var& payload) {
+            const auto sourceId = payload.getProperty("sourceId", "").toString();
+            const auto filePath = payload.getProperty("filePath", "").toString();
+            processorRef_.sf2LoadNativeFile(sourceId, filePath);
+        })
+        .withEventListener("timbreBrowseFiles", [this](const juce::var& payload) {
+            const auto category = payload.getProperty("category", "pianos-acusticos").toString();
+            browseTimbreSelection(false, category);
+        })
+        .withEventListener("timbreBrowseFolder", [this](const juce::var& payload) {
+            const auto category = payload.getProperty("category", "pianos-acusticos").toString();
+            browseTimbreSelection(true, category);
+        })
         .withEventListener("setParam", [this](const juce::var& payload) {
             const auto id = payload.getProperty("id", "").toString();
             if (id.isEmpty()) return;
@@ -264,4 +460,138 @@ void NordStage4Editor::paint(juce::Graphics& g) {
 void NordStage4Editor::resized() {
     if (webBrowser_)
         webBrowser_->setBounds(getLocalBounds());
+}
+
+void NordStage4Editor::browseTimbreSelection(bool folderMode, const juce::String& category) {
+    const auto initialDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    timbreChooser_ = std::make_unique<juce::FileChooser>(
+        folderMode ? "Selecionar pasta de timbres (.npno, .nsmp4, .sf2, .sf3, .sfz)"
+                   : "Selecionar arquivos de timbre (.npno, .nsmp4, .sf2, .sf3, .sfz)",
+        initialDir,
+        folderMode ? "" : "*.npno;*.nsmp4;*.nsmp3;*.nsmp;*.sf2;*.sf3;*.sfz;*.ns4p;*.ns4l;*.ns4y;*.ns4n;*.ns4o");
+
+    const int flags = folderMode
+        ? (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories)
+        : (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+           juce::FileBrowserComponent::canSelectMultipleItems);
+
+    auto alive = aliveFlag_;
+    timbreChooser_->launchAsync(flags, [this, alive, folderMode, category](const juce::FileChooser& fc) {
+        if (!alive->load())
+            return;
+        const auto results = fc.getResults();
+        if (results.isEmpty())
+            return;
+
+        std::vector<juce::File> targets;
+        targets.reserve(static_cast<size_t>(results.size()));
+        for (const auto& f : results) {
+            targets.push_back(f);
+        }
+        scanAndEmitTimbres(std::move(targets), folderMode, category);
+    });
+}
+
+void NordStage4Editor::scanAndEmitTimbres(std::vector<juce::File> targets,
+                                            bool folderMode,
+                                            const juce::String& category) {
+    auto alive = aliveFlag_;
+    scanThreads_.emplace_back([this, alive, targets = std::move(targets), folderMode, category]() {
+        std::vector<juce::File> timbreFiles;
+        juce::File rootFolder;
+
+        for (const auto& t : targets) {
+            if (t.isDirectory()) {
+                if (!rootFolder.exists()) rootFolder = t;
+                const auto children = t.findChildFiles(juce::File::findFiles, true);
+                for (const auto& child : children) {
+                    if (isSupportedTimbreExtension(child))
+                        timbreFiles.push_back(child);
+                }
+            } else if (t.existsAsFile() && isSupportedTimbreExtension(t)) {
+                timbreFiles.push_back(t);
+            }
+        }
+
+        std::sort(timbreFiles.begin(), timbreFiles.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileName().compareIgnoreCase(b.getFileName()) < 0;
+        });
+
+        juce::Array<juce::var> itemsVar;
+        for (const auto& file : timbreFiles) {
+            if (!alive->load()) return;
+
+            const auto ext = file.getFileExtension().toLowerCase().substring(1); // without dot
+            const auto baseName = file.getFileNameWithoutExtension();
+            const int64_t sizeBytes = file.getSize();
+            const int64_t mtime = file.getLastModificationTime().toMilliseconds();
+            const auto fullPath = file.getFullPathName();
+            const auto hashHex = juce::String::toHexString(fullPath.hashCode64());
+            const auto sourceId = "native-" + slugifyAscii(baseName) + "-" +
+                                  juce::String(sizeBytes) + "-" + hashHex;
+
+            auto* item = new juce::DynamicObject();
+            item->setProperty("fileName", file.getFileName());
+            item->setProperty("baseName", baseName);
+            item->setProperty("nativePath", fullPath);
+            item->setProperty("relativePath",
+                (folderMode && rootFolder.exists()) ? file.getRelativePathFrom(rootFolder).replaceCharacter('\\', '/')
+                                                    : file.getFileName());
+            item->setProperty("sizeBytes", static_cast<double>(sizeBytes));
+            item->setProperty("lastModified", static_cast<double>(mtime));
+            item->setProperty("format", ext);
+            item->setProperty("sf2SourceId", sourceId);
+
+            if (ext == "sf2" || ext == "sf3") {
+                const auto hdr = inspectSf2HeaderStream(file);
+                item->setProperty("format", hdr.isCompressedSf3 ? "sf3" : ext);
+                if (!hdr.bankName.empty())
+                    item->setProperty("bankName", juce::String(hdr.bankName));
+                juce::Array<juce::var> presetsArr;
+                for (const auto& pr : hdr.presets) {
+                    auto* pObj = new juce::DynamicObject();
+                    pObj->setProperty("bank", pr.bank);
+                    pObj->setProperty("preset", pr.preset);
+                    pObj->setProperty("name", juce::String(pr.name));
+                    presetsArr.add(juce::var(pObj));
+                }
+                item->setProperty("presets", presetsArr);
+            } else if (ext == "sfz") {
+                const size_t zCount = countSfzRegionsQuick(file);
+                if (zCount > 0)
+                    item->setProperty("zonesCount", static_cast<int>(zCount));
+            } else {
+                // CBIN formats (.npno, .nsmp*, .ns4*) — read at most 4 KB header
+                std::unique_ptr<juce::FileInputStream> in(file.createInputStream());
+                if (in && in->openedOk()) {
+                    const int toRead = static_cast<int>(std::min<int64_t>(4096, sizeBytes));
+                    std::vector<uint8_t> headBuf(static_cast<size_t>(toRead));
+                    if (toRead > 0 && in->read(headBuf.data(), toRead) == toRead) {
+                        const auto meta = nord::NordBankDecoder::inspectCbinHeader(headBuf.data(), headBuf.size());
+                        if (meta.valid) {
+                            item->setProperty("cbinTag", juce::String(meta.formatTag));
+                            if (!meta.bankLocation.empty())
+                                item->setProperty("bank", juce::String(meta.bankLocation));
+                            if (!meta.bankName.empty())
+                                item->setProperty("bankName", juce::String(meta.bankName));
+                            if (meta.zonesCount > 0)
+                                item->setProperty("zonesCount", static_cast<int>(meta.zonesCount));
+                        }
+                    }
+                }
+            }
+
+            itemsVar.add(juce::var(item));
+        }
+
+        if (!alive->load()) return;
+        juce::MessageManager::callAsync([this, alive, category, itemsVar = std::move(itemsVar)]() {
+            if (!alive->load() || !webBrowser_)
+                return;
+            auto* payload = new juce::DynamicObject();
+            payload->setProperty("category", category);
+            payload->setProperty("items", itemsVar);
+            webBrowser_->emitEventIfBrowserIsVisible("nativeTimbresSelected", juce::var(payload));
+        });
+    });
 }

@@ -114,10 +114,14 @@ export const juceAudioBridge = {
     emitJuceEvent('syncNordState', params),
 };
 
-const MAX_NATIVE_CACHED_SF2 = 12;
+import type { TimbreCategory } from '../types/nord';
+
+const MAX_NATIVE_CACHED_SF2 = 8;
 const uploadedSf2Lru: string[] = [];
 const pendingNativeIds = new Set<string>();
+const loadingNativeIds = new Set<string>();
 const failedSf2Ids = new Set<string>();
+const abortedUploadIds = new Set<string>();
 const inFlightSf2Uploads = new Map<string, Promise<void>>();
 let uploadQueueChain: Promise<void> = Promise.resolve();
 
@@ -136,43 +140,100 @@ function touchNativeUploaded(sourceId: string) {
 
 function uint8ToBase64(bytes: Uint8Array): string {
   const CHUNK = 0x8000;
-  let binary = '';
+  const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
-    binary += String.fromCharCode(...slice);
+    const end = Math.min(i + CHUNK, bytes.length);
+    let s = '';
+    for (let j = i; j < end; j++) {
+      s += String.fromCharCode(bytes[j]);
+    }
+    parts.push(s);
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 export interface NativeSf2StatusPayload {
   sourceId: string;
-  status: 'loaded' | 'failed' | 'evicted' | 'missing';
+  status: 'loading' | 'loaded' | 'failed' | 'evicted' | 'missing';
   reason?: string;
   presets?: number;
   zones?: number;
 }
 
+export interface NativeTimbrePresetItem {
+  bank: number;
+  preset: number;
+  name: string;
+}
+
+export interface NativeTimbreScanItem {
+  fileName: string;
+  baseName: string;
+  nativePath: string;
+  relativePath: string;
+  sizeBytes: number;
+  lastModified: number;
+  format: string;
+  sf2SourceId: string;
+  bankName?: string;
+  bank?: string;
+  cbinTag?: string;
+  zonesCount?: number;
+  presets?: NativeTimbrePresetItem[];
+}
+
 export const juceSf2Bridge = {
   isUploaded: (sourceId: string): boolean => uploadedSf2Lru.includes(sourceId),
-  isPending: (sourceId: string): boolean => pendingNativeIds.has(sourceId),
+  isLoading: (sourceId: string): boolean => loadingNativeIds.has(sourceId),
+  isPending: (sourceId: string): boolean =>
+    pendingNativeIds.has(sourceId) || loadingNativeIds.has(sourceId),
   isFailed: (sourceId: string): boolean => failedSf2Ids.has(sourceId),
+
+  cancelPendingExcept: (keepIds: Set<string>): void => {
+    for (const id of inFlightSf2Uploads.keys()) {
+      if (!keepIds.has(id)) {
+        abortedUploadIds.add(id);
+        pendingNativeIds.delete(id);
+        emitJuceEvent('sf2UploadCancel', { sourceId: id });
+      }
+    }
+    for (const id of Array.from(pendingNativeIds)) {
+      if (!keepIds.has(id) && !loadingNativeIds.has(id)) {
+        abortedUploadIds.add(id);
+        pendingNativeIds.delete(id);
+        emitJuceEvent('sf2UploadCancel', { sourceId: id });
+      }
+    }
+  },
 
   handleNativeStatus: (payload: NativeSf2StatusPayload): 'retry' | 'none' => {
     const { sourceId, status } = payload || {};
     if (!sourceId) return 'none';
+    if (status === 'loading') {
+      abortedUploadIds.delete(sourceId);
+      failedSf2Ids.delete(sourceId);
+      pendingNativeIds.add(sourceId);
+      loadingNativeIds.add(sourceId);
+      return 'none';
+    }
     if (status === 'loaded') {
+      abortedUploadIds.delete(sourceId);
+      loadingNativeIds.delete(sourceId);
       pendingNativeIds.delete(sourceId);
       failedSf2Ids.delete(sourceId);
       touchNativeUploaded(sourceId);
       return 'none';
     }
     if (status === 'failed') {
+      abortedUploadIds.delete(sourceId);
+      loadingNativeIds.delete(sourceId);
       pendingNativeIds.delete(sourceId);
       removeFromLru(sourceId);
       failedSf2Ids.add(sourceId);
       return 'none';
     }
     if (status === 'evicted' || status === 'missing') {
+      loadingNativeIds.delete(sourceId);
       pendingNativeIds.delete(sourceId);
       removeFromLru(sourceId);
       return status === 'missing' && !failedSf2Ids.has(sourceId) && !inFlightSf2Uploads.has(sourceId)
@@ -186,11 +247,12 @@ export const juceSf2Bridge = {
     if (!isJuceNativeRuntime() || !sourceId || bytes.length < 24 || failedSf2Ids.has(sourceId)) {
       return Promise.resolve();
     }
+    abortedUploadIds.delete(sourceId);
     if (uploadedSf2Lru.includes(sourceId)) {
       touchNativeUploaded(sourceId);
       return Promise.resolve();
     }
-    if (pendingNativeIds.has(sourceId)) {
+    if (pendingNativeIds.has(sourceId) || loadingNativeIds.has(sourceId)) {
       return Promise.resolve();
     }
     const existing = inFlightSf2Uploads.get(sourceId);
@@ -202,10 +264,13 @@ export const juceSf2Bridge = {
       .catch(() => {})
       .then(async () => {
         if (
+          abortedUploadIds.has(sourceId) ||
           uploadedSf2Lru.includes(sourceId) ||
           failedSf2Ids.has(sourceId) ||
-          pendingNativeIds.has(sourceId)
+          pendingNativeIds.has(sourceId) ||
+          loadingNativeIds.has(sourceId)
         ) {
+          abortedUploadIds.delete(sourceId);
           return;
         }
         try {
@@ -215,9 +280,15 @@ export const juceSf2Bridge = {
             totalBytes: bytes.length,
           });
 
-          // 64 KB raw (~85 KB base64) avoids WebView2 / WKWebView JSON IPC message drops
-          const rawChunkSize = 64 * 1024;
+          // 512 KB raw (~682 KB base64) cuts WebView IPC overhead 8x while staying safe
+          const rawChunkSize = 512 * 1024;
+          let chunkIdx = 0;
           for (let offset = 0; offset < bytes.length; offset += rawChunkSize) {
+            if (abortedUploadIds.has(sourceId)) {
+              pendingNativeIds.delete(sourceId);
+              emitJuceEvent('sf2UploadCancel', { sourceId });
+              return;
+            }
             const end = Math.min(offset + rawChunkSize, bytes.length);
             const b64 = uint8ToBase64(bytes.subarray(offset, end));
             const ok = emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
@@ -226,14 +297,22 @@ export const juceSf2Bridge = {
               failedSf2Ids.add(sourceId);
               return;
             }
-            // Yield every chunk so WebView UI stays 100% responsive during large SF2 upload
-            await new Promise((r) => setTimeout(r, 0));
+            chunkIdx++;
+            if (chunkIdx % 4 === 0) {
+              await new Promise((r) => setTimeout(r, 0));
+            }
           }
 
+          if (abortedUploadIds.has(sourceId)) {
+            pendingNativeIds.delete(sourceId);
+            emitJuceEvent('sf2UploadCancel', { sourceId });
+            return;
+          }
           emitJuceEvent('sf2UploadCommit', { sourceId });
         } catch {
           pendingNativeIds.delete(sourceId);
         } finally {
+          abortedUploadIds.delete(sourceId);
           inFlightSf2Uploads.delete(sourceId);
         }
       });
@@ -246,7 +325,52 @@ export const juceSf2Bridge = {
   resetCache: () => {
     uploadedSf2Lru.length = 0;
     pendingNativeIds.clear();
+    loadingNativeIds.clear();
     failedSf2Ids.clear();
+    abortedUploadIds.clear();
     inFlightSf2Uploads.clear();
   },
+};
+
+export const juceTimbreBridge = {
+  browseFiles: (category: TimbreCategory): boolean =>
+    emitJuceEvent('timbreBrowseFiles', { category }),
+
+  browseFolder: (category: TimbreCategory): boolean =>
+    emitJuceEvent('timbreBrowseFolder', { category }),
+
+  loadNativeFile: (sourceId: string, filePath: string): boolean => {
+    if (
+      !isJuceNativeRuntime() ||
+      !sourceId ||
+      !filePath ||
+      failedSf2Ids.has(sourceId)
+    ) {
+      return false;
+    }
+    if (uploadedSf2Lru.includes(sourceId)) {
+      touchNativeUploaded(sourceId);
+      return false;
+    }
+    if (pendingNativeIds.has(sourceId) || loadingNativeIds.has(sourceId)) {
+      return false;
+    }
+    abortedUploadIds.delete(sourceId);
+    pendingNativeIds.add(sourceId);
+    loadingNativeIds.add(sourceId);
+    const ok = emitJuceEvent('sf2LoadNativeFile', { sourceId, filePath });
+    if (!ok) {
+      pendingNativeIds.delete(sourceId);
+      loadingNativeIds.delete(sourceId);
+    }
+    return ok;
+  },
+
+  subscribeNativeTimbres: (
+    handler: (payload: { category: TimbreCategory; items: NativeTimbreScanItem[] }) => void
+  ): (() => void) =>
+    subscribeJuceEvent<{ category: TimbreCategory; items: NativeTimbreScanItem[] }>(
+      'nativeTimbresSelected',
+      handler
+    ),
 };

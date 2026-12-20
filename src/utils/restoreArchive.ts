@@ -1,4 +1,5 @@
 import { extractSf2Info, extractSf2InfoFromFile } from '../audio/sf2Parser';
+import type { NativeTimbreScanItem } from '../audio/juceBridge';
 import { timbreFileStore } from './timbreFileStore';
 import {
   PianoCategory,
@@ -812,6 +813,129 @@ export async function inspectTimbreFileLazy(
       sf2Preset: sf2SourceId ? 0 : undefined,
     },
   ];
+}
+
+export function buildRestoreEntriesFromNativeScan(
+  items: NativeTimbreScanItem[],
+  selectedCategory?: TimbreCategory
+): RestoreEntry[] {
+  const result: RestoreEntry[] = [];
+  const meta = selectedCategory ? getTimbreCategoryMeta(selectedCategory) : undefined;
+  const now = Date.now();
+
+  items.forEach((item, idx) => {
+    const fileName = item.fileName || 'timbre';
+    const baseName = item.baseName || fileBaseName(fileName);
+    const { format: detectedFormat, targetSection: detectedSection } = detectFormat(fileName);
+    const effectiveFormat: TimbreFormat =
+      item.format === 'sf3' ? 'sf3' : detectedFormat;
+
+    const targetSection: RestoreEntry['targetSection'] =
+      effectiveFormat === 'ns4p'
+        ? 'program'
+        : meta
+        ? meta.targetSection
+        : detectedSection;
+
+    const timbreCategory: TimbreCategory | undefined =
+      targetSection === 'program' || targetSection === 'other'
+        ? undefined
+        : selectedCategory ??
+          inferTimbreCategoryFromEntry({
+            archivePath: item.relativePath || fileName,
+            name: baseName,
+            targetSection,
+          });
+
+    const folder =
+      effectiveFormat === 'ns4p'
+        ? 'Program/Bank G'
+        : meta
+        ? meta.folder
+        : effectiveFormat === 'npno' || effectiveFormat === 'sf2' || effectiveFormat === 'sf3'
+        ? 'Piano/Pianos Acusticos'
+        : 'Sample/Synth_Lead';
+
+    const archivePath = `${folder}/${item.relativePath || fileName}`;
+    const idBase = `native-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+    const sf2SourceId = item.sf2SourceId || idBase;
+
+    if (effectiveFormat === 'sf2' || effectiveFormat === 'sf3') {
+      const presets = item.presets ?? [];
+      if (presets.length <= 1) {
+        const preset = presets[0];
+        const internalName = preset?.name || item.bankName || '';
+        const displayName = formatSingleSf2DisplayName(baseName, internalName);
+        result.push({
+          id: idBase,
+          archivePath,
+          name: displayName,
+          format: effectiveFormat,
+          targetSection,
+          timbreCategory,
+          sizeBytes: item.sizeBytes,
+          isAdded: true,
+          sf2SourceId,
+          sf2Bank: preset?.bank ?? 0,
+          sf2Preset: preset?.preset ?? 0,
+          nativePath: item.nativePath,
+          skipExport: true,
+        });
+      } else {
+        presets.forEach((p, pIdx) => {
+          result.push({
+            id: `${idBase}-p${p.bank}-${p.preset}-${pIdx}`,
+            archivePath,
+            name: formatMultiSf2DisplayName(baseName, p.name || '', p.bank, p.preset),
+            format: effectiveFormat,
+            targetSection,
+            timbreCategory,
+            bank: `${String(p.bank).padStart(3, '0')}:${String(p.preset).padStart(3, '0')}`,
+            sizeBytes: item.sizeBytes,
+            isAdded: true,
+            sf2SourceId,
+            sf2Bank: p.bank,
+            sf2Preset: p.preset,
+            nativePath: item.nativePath,
+            skipExport: true,
+          });
+        });
+      }
+      return;
+    }
+
+    const isSampleBank =
+      effectiveFormat === 'npno' ||
+      effectiveFormat === 'nsmp4' ||
+      effectiveFormat === 'nsmp3' ||
+      effectiveFormat === 'nsmp' ||
+      effectiveFormat === 'sfz';
+
+    const displayName = item.bankName
+      ? formatSingleSf2DisplayName(baseName, item.bankName)
+      : baseName;
+
+    result.push({
+      id: idBase,
+      archivePath,
+      name: displayName,
+      format: effectiveFormat,
+      targetSection,
+      timbreCategory,
+      bank: item.bank,
+      sizeBytes: item.sizeBytes,
+      cbinTag: item.cbinTag,
+      zonesCount: item.zonesCount,
+      isAdded: true,
+      sf2SourceId: isSampleBank ? sf2SourceId : undefined,
+      sf2Bank: isSampleBank ? 0 : undefined,
+      sf2Preset: isSampleBank ? 0 : undefined,
+      nativePath: item.nativePath,
+      skipExport: true,
+    });
+  });
+
+  return result;
 }
 
 export async function buildRestoreArchiveBlobAsync(archive: RestoreArchiveData): Promise<Blob> {
