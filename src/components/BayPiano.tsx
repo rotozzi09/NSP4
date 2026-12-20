@@ -14,6 +14,7 @@ export interface ImportedPianoOption {
   id: string;
   name: string;
   category: PianoCategory;
+  pianoLayer?: PianoLayerId;
 }
 
 interface BayPianoProps {

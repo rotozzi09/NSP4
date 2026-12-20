@@ -1620,15 +1620,15 @@ body,
 
 .oled-main {
   width: 174px;
-  height: 112px;
-  padding: 4px 7px 5px;
+  height: 128px;
+  padding: 5px 6px 5px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
 }
 
 .oled-main .prog-num {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1.05;
   letter-spacing: 0.04em;
@@ -1636,9 +1636,9 @@ body,
 }
 
 .oled-main .prog-name {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1.08;
   color: #f0f7ff;
   text-shadow: 0 0 6px rgba(170, 215, 255, 0.35);
   white-space: nowrap;
@@ -1649,9 +1649,9 @@ body,
 .oled-main .prog-layers {
   display: flex;
   flex-direction: column;
-  gap: 1.5px;
-  font-size: 8px;
-  line-height: 1.15;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.18;
   color: #d0e7fb;
 }
 
@@ -1682,8 +1682,9 @@ body,
 .oled-tag-slot {
   display: inline-flex;
   align-items: center;
-  gap: 1.5px;
-  min-width: 21px;
+  gap: 2px;
+  width: 24px;
+  min-width: 24px;
   margin-right: 4px;
   flex-shrink: 0;
 }
@@ -1692,14 +1693,19 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  vertical-align: middle;
+  width: 11px;
+  height: 11px;
+  padding: 0;
   background: #cce4fb;
   color: #07090d;
-  font-size: 6.5px;
-  line-height: 1.15;
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif;
+  font-size: 8px;
+  line-height: 1;
   font-weight: 800;
-  padding: 0 2px;
-  border-radius: 1px;
+  letter-spacing: 0;
+  text-align: center;
+  border-radius: 1.5px;
+  flex-shrink: 0;
 }
 
 .oled-tag.off {
@@ -1720,7 +1726,7 @@ body,
 
 .oled-synth {
   width: 172px;
-  height: 94px;
+  height: 100px;
   padding: 4px 6px 4px;
   display: flex;
   flex-direction: column;
@@ -1730,7 +1736,7 @@ body,
 .oled-synth-bar {
   background: #a9cbe6;
   color: #07090d;
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 800;
   text-align: center;
   letter-spacing: 0.04em;
@@ -1758,7 +1764,7 @@ body,
 }
 
 .oled-synth-wave-name {
-  font-size: 11px;
+  font-size: 12.8px;
   font-weight: 700;
   color: #eef6ff;
   line-height: 1.15;
@@ -1768,7 +1774,7 @@ body,
 }
 
 .oled-synth-detune {
-  font-size: 7.4px;
+  font-size: 8.6px;
   color: #a9cbe8;
   white-space: nowrap;
   overflow: hidden;
@@ -1781,7 +1787,7 @@ body,
   grid-template-columns: repeat(3, 1fr);
   gap: 3px;
   text-align: center;
-  font-size: 6.8px;
+  font-size: 7.8px;
   line-height: 1.1;
   padding-bottom: 1px;
 }
@@ -1799,7 +1805,7 @@ body,
   font-weight: 800;
   padding: 0.5px 3.5px;
   border-radius: 1.5px;
-  font-size: 6.5px;
+  font-size: 7.3px;
   line-height: 1;
 }
 

@@ -1562,6 +1562,48 @@ export class NordAudioEngine {
     const baseFreq = midiToFreq(pitchedMidi) * 0.5;
     const bendRatio = Math.pow(2, (this.masterState.pitchBend * 2) / 12);
 
+    // If an imported SF2 organ timbre is loaded, play its real multisamples through organBus
+    const orgPreset = this.organState.presetName?.trim();
+    if (orgPreset) {
+      const sf2Entry = this.sf2EntriesByName.get(orgPreset);
+      if (sf2Entry) {
+        const sf2Handles = this.spawnSf2Zones(
+          sf2Entry,
+          pitchedMidi,
+          velocity,
+          this.organBus!,
+          bendRatio,
+          0.42,
+          0.004
+        );
+        if (sf2Handles) {
+          return {
+            note: keyMidi,
+            baseFreq,
+            sf2Sources: sf2Handles,
+            isOrgan: true,
+            isPiano: false,
+            isSynth: false,
+            stop: (immediate) => {
+              const t = ctx.currentTime;
+              const rel = immediate ? 0.02 : 0.06;
+              sf2Handles.forEach(({ src, env, zone }) => {
+                const zoneRel = immediate ? 0.02 : Math.max(rel, Math.min(0.45, zone.releaseSec));
+                env.gain.cancelScheduledValues(t);
+                env.gain.setValueAtTime(Math.max(0.0001, env.gain.value), t);
+                env.gain.exponentialRampToValueAtTime(0.0001, t + zoneRel);
+                try {
+                  src.stop(t + zoneRel + 0.03);
+                } catch {
+                  // already stopped
+                }
+              });
+            },
+          };
+        }
+      }
+    }
+
     const osc = ctx.createOscillator();
     if (!this.currentOrganWave) {
       this.currentOrganWave = this.buildOrganPeriodicWave(this.organState);

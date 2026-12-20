@@ -33,7 +33,7 @@ import {
   SynthLayerId,
   SynthState,
 } from './types/nord';
-import { inferPianoCategory } from './utils/restoreArchive';
+import { getPianoTargetLayerForEntry, inferPianoCategory } from './utils/restoreArchive';
 import {
   applyTimbreToPianoLayer,
   patchPianoState,
@@ -451,18 +451,32 @@ export default function App() {
     return map;
   }, [restoreArchive]);
 
+  const importedOrgans = useMemo<RestoreEntry[]>(() => {
+    if (!restoreArchive) return [];
+    const seen = new Set<string>();
+    const list: RestoreEntry[] = [];
+    for (const e of restoreArchive.entries) {
+      if (e.targetSection !== 'organ') continue;
+      if (seen.has(e.name)) continue;
+      seen.add(e.name);
+      list.push(e);
+    }
+    return list;
+  }, [restoreArchive]);
+
   const importedPianos = useMemo<ImportedPianoOption[]>(() => {
     if (!restoreArchive) return [];
     const seen = new Set<string>();
     const list: ImportedPianoOption[] = [];
     for (const e of restoreArchive.entries) {
-      if (e.targetSection !== 'piano' && e.format !== 'sf2' && e.format !== 'sf3') continue;
+      if (e.targetSection !== 'piano') continue;
       if (seen.has(e.name)) continue;
       seen.add(e.name);
       list.push({
         id: e.id,
         name: e.name,
-        category: inferPianoCategory(`${e.archivePath} ${e.name}`),
+        category: inferPianoCategory(`${e.archivePath} ${e.name}`, e.timbreCategory),
+        pianoLayer: getPianoTargetLayerForEntry(e),
       });
     }
     return list;
@@ -473,7 +487,7 @@ export default function App() {
     const seen = new Set<string>();
     const list: ImportedSynthOption[] = [];
     for (const e of restoreArchive.entries) {
-      if (e.targetSection !== 'synth' && e.format !== 'sf2' && e.format !== 'sf3') continue;
+      if (e.targetSection !== 'synth') continue;
       if (seen.has(e.name)) continue;
       seen.add(e.name);
       list.push({
@@ -487,20 +501,58 @@ export default function App() {
   const handleSetRestoreArchive = useCallback(
     (nextArchive: RestoreArchiveData | null) => {
       setRestoreArchive(nextArchive);
-      const nextPianos = (nextArchive?.entries ?? []).filter((e) => e.targetSection === 'piano');
-      if (nextPianos.length === 0) {
+      const nextEntries = nextArchive?.entries ?? [];
+      const nextPianosA = nextEntries.filter(
+        (e) => e.targetSection === 'piano' && getPianoTargetLayerForEntry(e) === 'A'
+      );
+      const nextPianosB = nextEntries.filter(
+        (e) => e.targetSection === 'piano' && getPianoTargetLayerForEntry(e) === 'B'
+      );
+      const nextOrgans = nextEntries.filter((e) => e.targetSection === 'organ');
+
+      if (nextPianosA.length === 0 && nextPianosB.length === 0) {
         setPiano((curr) => patchPianoState(curr, { modelName: '', enabled: false }));
       } else {
         setPiano((curr) => {
-          const stillExists = curr.modelName && nextPianos.some((e) => e.name === curr.modelName);
+          let updated = curr;
+          const layerACfg = resolvePianoLayer(updated, 'A');
+          const layerBCfg = resolvePianoLayer(updated, 'B');
+          if (
+            nextPianosA.length > 0 &&
+            !(layerACfg.modelName && nextPianosA.some((e) => e.name === layerACfg.modelName))
+          ) {
+            const firstA = nextPianosA[0];
+            updated = applyTimbreToPianoLayer(
+              updated,
+              'A',
+              inferPianoCategory(`${firstA.archivePath} ${firstA.name}`, firstA.timbreCategory),
+              firstA.name
+            );
+          }
+          if (
+            nextPianosB.length > 0 &&
+            !(layerBCfg.modelName && nextPianosB.some((e) => e.name === layerBCfg.modelName))
+          ) {
+            const firstB = nextPianosB[0];
+            updated = applyTimbreToPianoLayer(
+              updated,
+              'B',
+              inferPianoCategory(`${firstB.archivePath} ${firstB.name}`, firstB.timbreCategory),
+              firstB.name
+            );
+          }
+          return updated;
+        });
+      }
+
+      if (nextOrgans.length === 0) {
+        setOrgan((curr) => (curr.presetName ? { ...curr, presetName: undefined } : curr));
+      } else {
+        setOrgan((curr) => {
+          const stillExists =
+            curr.presetName && nextOrgans.some((e) => e.name === curr.presetName);
           if (stillExists) return curr;
-          const first = nextPianos[0];
-          return applyTimbreToPianoLayer(
-            curr,
-            'A',
-            inferPianoCategory(`${first.archivePath} ${first.name}`),
-            first.name
-          );
+          return curr;
         });
       }
     },
@@ -932,6 +984,19 @@ export default function App() {
   const handleStepModelDial = useCallback(
     (dir: 1 | -1) => {
       if (presetLibTarget === 'organ') {
+        if (importedOrgans.length > 0) {
+          setOrgan((curr) => {
+            const idx = importedOrgans.findIndex((o) => o.name === curr.presetName);
+            const nextIdx =
+              idx < 0
+                ? dir > 0
+                  ? 0
+                  : importedOrgans.length - 1
+                : (idx + dir + importedOrgans.length) % importedOrgans.length;
+            return { ...curr, presetName: importedOrgans[nextIdx].name, enabled: true, layerA: true };
+          });
+          return;
+        }
         setOrgan((curr) => {
           const idx = ORGAN_PRESETS.findIndex(
             (p) =>
@@ -942,7 +1007,7 @@ export default function App() {
             ORGAN_PRESETS[
               ((idx < 0 ? 0 : idx) + dir + ORGAN_PRESETS.length) % ORGAN_PRESETS.length
             ];
-          return { ...curr, ...next, enabled: true };
+          return { ...curr, ...next, presetName: undefined, enabled: true };
         });
         return;
       }
@@ -969,19 +1034,21 @@ export default function App() {
       if (importedPianos.length === 0) return;
       setPiano((curr) => {
         const targetLayer = curr.activeLayer ?? 'A';
+        const layerPool = importedPianos.filter((p) => (p.pianoLayer ?? 'A') === targetLayer);
+        if (layerPool.length === 0) return curr;
         const targetParams = resolvePianoLayer(curr, targetLayer);
-        const idx = importedPianos.findIndex((p) => p.name === targetParams.modelName);
+        const idx = layerPool.findIndex((p) => p.name === targetParams.modelName);
         const nextIdx =
           idx < 0
             ? dir > 0
               ? 0
-              : importedPianos.length - 1
-            : (idx + dir + importedPianos.length) % importedPianos.length;
-        const next = importedPianos[nextIdx];
+              : layerPool.length - 1
+            : (idx + dir + layerPool.length) % layerPool.length;
+        const next = layerPool[nextIdx];
         return applyTimbreToPianoLayer(curr, targetLayer, next.category, next.name);
       });
     },
-    [presetLibTarget, importedPianos, importedSynthPresets, synthChannelTimbres]
+    [presetLibTarget, importedOrgans, importedPianos, importedSynthPresets, synthChannelTimbres]
   );
 
   const handleStepProgramDial = useCallback(
@@ -1746,7 +1813,10 @@ export default function App() {
                           synthAEnabled={synth.enabled && synth.layerA}
                           synthBEnabled={synth.enabled && synth.layerB}
                           synthCEnabled={synth.enabled && synth.layerC}
-                          organLabel={`1:02 ${organ.model} ${organ.drawbars.slice(0, 3).join('')}`}
+                          organLabel={
+                            organ.presetName ||
+                            `1:02 ${organ.model} ${organ.drawbars.slice(0, 3).join('')}`
+                          }
                           pianoALabel={pianoACfg.modelName}
                           pianoBLabel={pianoBCfg.modelName}
                           synthALabel={
@@ -1943,12 +2013,21 @@ export default function App() {
           synthLayer?: SynthLayerId,
           pianoLayer?: PianoLayerId
         ) => {
-          const isSf2 = entry.format === 'sf2' || entry.format === 'sf3';
-          if (pianoLayer || (!synthLayer && entry.targetSection === 'piano')) {
-            const targetCh = pianoLayer ?? piano.activeLayer ?? 'A';
-            const cat = inferPianoCategory(`${entry.archivePath} ${entry.name}`);
+          if (entry.targetSection === 'organ') {
+            setOrgan((o) => ({
+              ...o,
+              enabled: true,
+              layerA: true,
+              presetName: entry.name,
+            }));
+          } else if (pianoLayer || (!synthLayer && entry.targetSection === 'piano')) {
+            const targetCh = pianoLayer ?? getPianoTargetLayerForEntry(entry);
+            const cat = inferPianoCategory(
+              `${entry.archivePath} ${entry.name}`,
+              entry.timbreCategory
+            );
             setPiano((p) => applyTimbreToPianoLayer(p, targetCh, cat, entry.name));
-          } else if (synthLayer || entry.targetSection === 'synth' || isSf2) {
+          } else if (synthLayer || entry.targetSection === 'synth') {
             const targetCh = synthLayer ?? synth.activeLayer ?? 'A';
             setSynthChannelTimbres((prev) => ({
               ...prev,
@@ -1957,8 +2036,6 @@ export default function App() {
                 : [...prev[targetCh], entry.name],
             }));
             setSynth((s) => applyTimbreToSynthLayer(s, targetCh, entry.name));
-          } else if (entry.targetSection === 'organ') {
-            setOrgan((o) => ({ ...o, enabled: true, layerA: true }));
           } else if (entry.targetSection === 'program') {
             setPrograms((prev) =>
               prev.map((prog, idx) =>

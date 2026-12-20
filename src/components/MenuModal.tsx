@@ -9,6 +9,7 @@ import {
   RestoreArchiveData,
   RestoreEntry,
   SynthLayerId,
+  TimbreCategory,
 } from '../types/nord';
 import {
   fetchAudioDevices,
@@ -20,12 +21,17 @@ import {
 import {
   buildRestoreArchiveBlob,
   createEmptyRestoreArchive,
+  getPianoTargetLayerForEntry,
+  getTimbreCategoryMeta,
+  inferTimbreCategoryFromEntry,
   inspectTimbreEntries,
+  isSupportedTimbreFileName,
   parseRestoreArchive,
+  TIMBRE_CATEGORIES,
 } from '../utils/restoreArchive';
 
 type MenuTab = 'restore' | 'audio' | 'midi';
-type EntryFilter = 'all' | 'program' | 'piano' | 'synth' | 'added';
+type EntryFilter = 'all' | 'organ' | 'piano-a' | 'piano-b' | 'synth' | 'program' | 'added';
 
 interface MenuModalProps {
   open: boolean;
@@ -96,7 +102,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [audioDevices, setAudioDevices] = useState<NativeAudioDeviceInfo[]>([]);
   const [midiPorts, setMidiPorts] = useState<NativeMidiPortInfo[]>([]);
-  const [preferredFolder, setPreferredFolder] = useState<'Piano' | 'Sample' | 'Program'>('Piano');
+  const [selectedCategory, setSelectedCategory] = useState<TimbreCategory>('pianos-acusticos');
   const [targetSynthCh, setTargetSynthCh] = useState<SynthLayerId>(activeSynthLayer);
 
   useEffect(() => {
@@ -105,6 +111,14 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const timbreInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute('webkitdirectory', '');
+      folderInputRef.current.setAttribute('directory', '');
+    }
+  }, [open, tab]);
 
   const refreshDevices = async () => {
     const [devs, ports] = await Promise.all([
@@ -132,7 +146,19 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       if (e.archivePath.toLowerCase() === 'meta.xml') return false;
       if (filter === 'added' && !e.isAdded) return false;
       if (filter === 'program' && e.targetSection !== 'program') return false;
-      if (filter === 'piano' && e.targetSection !== 'piano') return false;
+      if (filter === 'organ' && e.targetSection !== 'organ') return false;
+      if (
+        filter === 'piano-a' &&
+        !(e.targetSection === 'piano' && getPianoTargetLayerForEntry(e) === 'A')
+      ) {
+        return false;
+      }
+      if (
+        filter === 'piano-b' &&
+        !(e.targetSection === 'piano' && getPianoTargetLayerForEntry(e) === 'B')
+      ) {
+        return false;
+      }
       if (filter === 'synth' && e.targetSection !== 'synth') return false;
       if (
         q &&
@@ -170,16 +196,29 @@ export const MenuModal: React.FC<MenuModalProps> = ({
     }
   };
 
-  const handleImportSingleTimbres = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0) return;
+  const importTimbreFiles = async (rawFiles: File[], source: 'arquivo' | 'pasta') => {
+    const validFiles = rawFiles.filter((f) => isSupportedTimbreFileName(f.name));
+    if (validFiles.length === 0) {
+      setStatusMsg(
+        source === 'pasta'
+          ? 'Nenhum timbre válido (.npno, .nsmp4, .nsmp3, .sf2, .sf3, .sfz, .ns4p, .ns4o) encontrado na pasta selecionada.'
+          : 'Nenhum arquivo de timbre suportado selecionado.'
+      );
+      return;
+    }
+
+    const meta = getTimbreCategoryMeta(selectedCategory);
+    setStatusMsg(`Importando ${validFiles.length} arquivo(s) para "${meta.label}" (${meta.routingHint})...`);
 
     const baseArchive = restoreArchive ?? createEmptyRestoreArchive();
     const added: RestoreEntry[] = [];
-    for (const f of files) {
+    for (let i = 0; i < validFiles.length; i++) {
+      const f = validFiles[i];
       const buf = await f.arrayBuffer();
-      added.push(...inspectTimbreEntries(f.name, buf, preferredFolder));
+      added.push(...inspectTimbreEntries(f.name, buf, selectedCategory));
+      if (validFiles.length > 6 && (i + 1) % 5 === 0) {
+        await new Promise((r) => window.setTimeout(r, 0));
+      }
     }
 
     const updated: RestoreArchiveData = {
@@ -189,10 +228,34 @@ export const MenuModal: React.FC<MenuModalProps> = ({
         baseArchive.totalBytes + added.reduce((sum, item) => sum + item.sizeBytes, 0),
     };
     onSetRestoreArchive(updated);
-    setFilter('added');
-    setStatusMsg(
-      `${added.length} timbre(s) agregado(s) ao Restore. Clique em "Criar Novo Restore (.ns4b)" para salvar.`
+    setFilter(
+      meta.targetSection === 'organ'
+        ? 'organ'
+        : meta.targetSection === 'piano'
+        ? meta.pianoLayer === 'B'
+          ? 'piano-b'
+          : 'piano-a'
+        : 'synth'
     );
+    const ignoredCount = rawFiles.length - validFiles.length;
+    setStatusMsg(
+      `${added.length} timbre(s) importado(s) em "${meta.label}" → ${meta.routingHint}` +
+        (ignoredCount > 0 ? ` (${ignoredCount} arquivo(s) ignorado(s)).` : '.')
+    );
+  };
+
+  const handleImportSingleTimbres = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    await importTimbreFiles(files, 'arquivo');
+  };
+
+  const handleImportFolderTimbres = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    await importTimbreFiles(files, 'pasta');
   };
 
   const handleRemoveEntry = (id: string) => {
@@ -343,8 +406,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           {/* TAB 1: RESTORE & TIMBRES */}
           {tab === 'restore' && (
             <div className="flex flex-col gap-3">
-              <div className="grid grid-cols-1 gap-2.5 rounded border border-[#2d323d] bg-[#1d2027] p-3 md:grid-cols-4">
-                <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-1 gap-2.5 rounded border border-[#2d323d] bg-[#1d2027] p-3 md:grid-cols-12">
+                <div className="flex flex-col gap-1.5 md:col-span-3">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
                     1. Arquivo Restore Nord
                   </span>
@@ -359,9 +422,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     <button
                       type="button"
                       onClick={() => restoreInputRef.current?.click()}
-                      className="flex-1 rounded border border-[#b82028] bg-[#8f141b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ad1922]"
+                      className="flex-1 rounded border border-[#b82028] bg-[#8f141b] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#ad1922]"
                     >
-                      Importar (.ns4 / .ns4b)
+                      Importar (.ns4b)
                     </button>
                     {!restoreArchive && (
                       <button
@@ -378,57 +441,78 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
-                    2. Agregar Timbres Avulsos
-                  </span>
+                <div className="flex flex-col gap-1.5 md:col-span-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
+                      2. Agregar Timbres por Categoria
+                    </span>
+                    <span className="rounded bg-[#252b36] px-1.5 py-0.5 text-[10px] font-bold text-[#7fd1ff]">
+                      Destino: {getTimbreCategoryMeta(selectedCategory).routingHint}
+                    </span>
+                  </div>
                   <input
                     ref={timbreInputRef}
                     type="file"
                     multiple
-                    accept=".npno,.nsmp4,.nsmp3,.sf2,.sf3,.sfz,.ns4p,.ns4y,.ns4n,.ns4o"
+                    accept=".npno,.nsmp4,.nsmp3,.sf2,.sf3,.sfz,.ns4p,.ns4l,.ns4y,.ns4n,.ns4o"
                     onChange={handleImportSingleTimbres}
+                    className="hidden"
+                  />
+                  <input
+                    ref={folderInputRef}
+                    type="file"
+                    multiple
+                    onChange={handleImportFolderTimbres}
                     className="hidden"
                   />
                   <div className="flex gap-1.5">
                     <select
-                      value={preferredFolder}
-                      onChange={(e) =>
-                        setPreferredFolder(e.target.value as 'Piano' | 'Sample' | 'Program')
-                      }
-                      className="rounded border border-[#3a404c] bg-[#14171c] px-2 py-1.5 text-xs text-white"
-                      title="Pasta destino no Restore"
+                      value={selectedCategory}
+                      onChange={(e) => setSelectedCategory(e.target.value as TimbreCategory)}
+                      className="min-w-0 flex-1 rounded border border-[#3a404c] bg-[#14171c] px-2 py-1.5 text-xs font-semibold text-white"
+                      title="Categoria destino dos timbres importados"
                     >
-                      <option value="Piano">Piano/</option>
-                      <option value="Sample">Sample/</option>
-                      <option value="Program">Program/</option>
+                      {TIMBRE_CATEGORIES.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.label}
+                        </option>
+                      ))}
                     </select>
                     <button
                       type="button"
                       onClick={() => timbreInputRef.current?.click()}
-                      className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
+                      className="shrink-0 rounded border border-[#3a5985] bg-[#1d395e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
+                      title={`Importar arquivo(s) avulso(s) em ${getTimbreCategoryMeta(selectedCategory).label}`}
                     >
-                      + Importar
+                      + Arquivo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => folderInputRef.current?.click()}
+                      className="shrink-0 rounded border border-[#4c6b9a] bg-[#244a7a] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f5d96]"
+                      title={`Importar pasta completa em ${getTimbreCategoryMeta(selectedCategory).label}`}
+                    >
+                      + Pasta
                     </button>
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 md:col-span-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
-                    3. Gerar Novo Restore
+                    3. Novo Restore
                   </span>
                   <button
                     type="button"
                     onClick={handleExportRestore}
-                    className="rounded border border-[#2d7045] bg-[#1c5230] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
+                    className="rounded border border-[#2d7045] bg-[#1c5230] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
                   >
-                    Criar Restore (.ns4b)
+                    Criar (.ns4b)
                   </button>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 md:col-span-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#9ea6b2]">
-                    4. Presets (Programas)
+                    4. Presets
                   </span>
                   <input
                     id="preset-json-upload"
@@ -437,20 +521,20 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     onChange={handleImportPresets}
                     className="hidden"
                   />
-                  <div className="flex gap-1.5">
+                  <div className="flex gap-1">
                     <button
                       type="button"
                       onClick={() => document.getElementById('preset-json-upload')?.click()}
-                      className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#264a7a]"
+                      className="flex-1 rounded border border-[#3a5985] bg-[#1d395e] px-1.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#264a7a]"
                     >
-                      Importar
+                      Imp.
                     </button>
                     <button
                       type="button"
                       onClick={handleExportPresets}
-                      className="flex-1 rounded border border-[#2d7045] bg-[#1c5230] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#23673c]"
+                      className="flex-1 rounded border border-[#2d7045] bg-[#1c5230] px-1.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#23673c]"
                     >
-                      Exportar
+                      Exp.
                     </button>
                   </div>
                 </div>
@@ -474,9 +558,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   {(
                     [
                       ['all', 'Todos'],
+                      ['organ', 'OR · Organ'],
+                      ['piano-a', 'PA · Acúst.'],
+                      ['piano-b', 'PB · EP/Rhodes'],
+                      ['synth', 'S · Strings/Synth'],
                       ['program', 'Programs'],
-                      ['piano', 'Pianos'],
-                      ['synth', 'Samples/Synth'],
                       ['added', 'Agregados'],
                     ] as Array<[EntryFilter, string]>
                   ).map(([id, label]) => (
@@ -580,119 +666,123 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#232730]">
-                      {filteredEntries.slice(0, 250).map((entry) => (
-                        <tr key={entry.id} className="hover:bg-[#1b1f27]">
-                          <td className="px-3 py-1.5">
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                entry.isAdded
-                                  ? 'bg-[#1f4d31] text-[#8ef0b0]'
-                                  : 'bg-[#282e39] text-[#cbd5e1]'
-                              }`}
-                            >
-                              {entry.format}
-                            </span>
-                          </td>
-                          <td className="px-3 py-1.5 font-medium text-white">
-                            {entry.name}
-                            {entry.bank && (
-                              <span className="ml-2 text-[10px] text-[#9aa3b2]">
-                                ({entry.bank})
+                      {filteredEntries.slice(0, 250).map((entry) => {
+                        const catId = inferTimbreCategoryFromEntry(entry);
+                        const catMeta = catId ? getTimbreCategoryMeta(catId) : undefined;
+                        const pianoTarget =
+                          entry.targetSection === 'piano'
+                            ? getPianoTargetLayerForEntry(entry)
+                            : undefined;
+                        return (
+                          <tr key={entry.id} className="hover:bg-[#1b1f27]">
+                            <td className="px-3 py-1.5">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                  entry.isAdded
+                                    ? 'bg-[#1f4d31] text-[#8ef0b0]'
+                                    : 'bg-[#282e39] text-[#cbd5e1]'
+                                }`}
+                              >
+                                {entry.format}
                               </span>
-                            )}
-                            {entry.zonesCount !== undefined && (
-                              <span className="ml-2 text-[10px] text-[#85b8ff]">
-                                {entry.zonesCount} regiões
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-1.5 font-mono text-[11px] text-[#8d95a3]">
-                            {entry.archivePath}
-                          </td>
-                          <td className="px-3 py-1.5 text-[#9aa3b2]">
-                            {formatBytes(entry.sizeBytes)}
-                          </td>
-                          <td className="px-3 py-1.5 text-right">
-                            <div className="flex justify-end gap-1.5">
-                              {(entry.targetSection === 'synth' ||
-                                entry.format === 'sf2' ||
-                                entry.format === 'sf3') && (
-                                <div className="flex items-center gap-0.5">
-                                  {(entry.format === 'sf2' || entry.format === 'sf3') && (
-                                    <span className="mr-0.5 text-[9px] font-semibold uppercase text-[#8891a0]">
-                                      Syn
-                                    </span>
-                                  )}
-                                  {(['A', 'B', 'C'] as SynthLayerId[]).map((ch) => {
-                                    const inChannel = synthChannelTimbres[ch].includes(entry.name);
-                                    return (
-                                      <button
-                                        key={`syn-${ch}`}
-                                        type="button"
-                                        onClick={() => {
-                                          setTargetSynthCh(ch);
-                                          onApplyRestoreEntry(entry, ch);
-                                          setStatusMsg(
-                                            `Timbre "${entry.name}" adicionado e carregado no Canal ${ch} do Synth.`
-                                          );
-                                        }}
-                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                                          inChannel
-                                            ? 'border-[#2d7045] bg-[#1c5230] text-[#9ff5bd]'
-                                            : targetSynthCh === ch
-                                            ? 'border-[#b1121a] bg-[#8f141b] text-white'
-                                            : 'border-[#3d4554] bg-[#20242d] text-[#c7d0dc] hover:bg-[#323946]'
-                                        }`}
-                                        title={
-                                          inChannel
-                                            ? `Já no banco do Canal ${ch} (clique para ativar)`
-                                            : `Adicionar e carregar no Canal ${ch} do Synth`
-                                        }
-                                      >
-                                        {ch}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
+                            </td>
+                            <td className="px-3 py-1.5 font-medium text-white">
+                              {entry.name}
+                              {catMeta && (
+                                <span className="ml-2 rounded bg-[#232a36] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#9ad5ff]">
+                                  {catMeta.label}
+                                </span>
                               )}
-                              {(entry.targetSection === 'piano' ||
-                                entry.format === 'sf2' ||
-                                entry.format === 'sf3') && (
-                                <div className="flex items-center gap-0.5">
-                                  {(entry.format === 'sf2' || entry.format === 'sf3') && (
-                                    <span className="ml-1 mr-0.5 text-[9px] font-semibold uppercase text-[#8891a0]">
-                                      Pno
-                                    </span>
-                                  )}
-                                  {(['A', 'B'] as PianoLayerId[]).map((ch) => (
-                                    <button
-                                      key={`pno-${ch}`}
-                                      type="button"
-                                      onClick={() => {
-                                        onApplyRestoreEntry(entry, undefined, ch);
-                                        setStatusMsg(
-                                          `Timbre "${entry.name}" carregado no Canal ${ch} do Piano.`
-                                        );
-                                      }}
-                                      className="rounded border border-[#3d4554] bg-[#252a34] px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"
-                                      title={`Carregar no Canal ${ch} do Piano`}
-                                    >
-                                      {ch}
-                                    </button>
-                                  ))}
-                                </div>
+                              {entry.bank && (
+                                <span className="ml-2 text-[10px] text-[#9aa3b2]">
+                                  ({entry.bank})
+                                </span>
                               )}
-                              {entry.targetSection !== 'other' &&
-                                entry.targetSection !== 'synth' &&
-                                entry.targetSection !== 'piano' &&
-                                entry.format !== 'sf2' &&
-                                entry.format !== 'sf3' && (
+                              {entry.zonesCount !== undefined && (
+                                <span className="ml-2 text-[10px] text-[#85b8ff]">
+                                  {entry.zonesCount} regiões
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-[#8d95a3]">
+                              {entry.archivePath}
+                            </td>
+                            <td className="px-3 py-1.5 text-[#9aa3b2]">
+                              {formatBytes(entry.sizeBytes)}
+                            </td>
+                            <td className="px-3 py-1.5 text-right">
+                              <div className="flex justify-end gap-1.5">
+                                {entry.targetSection === 'organ' && (
                                   <button
                                     type="button"
                                     onClick={() => {
                                       onApplyRestoreEntry(entry);
                                       setStatusMsg(
-                                        `Timbre "${entry.name}" enviado para a seção ${entry.targetSection.toUpperCase()}.`
+                                        `Timbre "${entry.name}" carregado no Display O R (Organ).`
+                                      );
+                                    }}
+                                    className="rounded border border-[#a16207] bg-[#713f12] px-2 py-0.5 text-[10px] font-bold text-[#fde68a] hover:bg-[#854d0e]"
+                                    title="Carregar no Canal O R (Organ)"
+                                  >
+                                    O R
+                                  </button>
+                                )}
+                                {entry.targetSection === 'piano' && pianoTarget && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyRestoreEntry(entry, undefined, pianoTarget);
+                                      setStatusMsg(
+                                        `Timbre "${entry.name}" carregado em P ${pianoTarget}.`
+                                      );
+                                    }}
+                                    className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"
+                                    title={`Carregar no Canal P ${pianoTarget}`}
+                                  >
+                                    P {pianoTarget}
+                                  </button>
+                                )}
+                                {entry.targetSection === 'synth' && (
+                                  <div className="flex items-center gap-0.5">
+                                    {(['A', 'B', 'C'] as SynthLayerId[]).map((ch) => {
+                                      const inChannel = synthChannelTimbres[ch].includes(entry.name);
+                                      return (
+                                        <button
+                                          key={`syn-${ch}`}
+                                          type="button"
+                                          onClick={() => {
+                                            setTargetSynthCh(ch);
+                                            onApplyRestoreEntry(entry, ch);
+                                            setStatusMsg(
+                                              `Timbre "${entry.name}" adicionado e carregado em S ${ch}.`
+                                            );
+                                          }}
+                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                            inChannel
+                                              ? 'border-[#2d7045] bg-[#1c5230] text-[#9ff5bd]'
+                                              : targetSynthCh === ch
+                                              ? 'border-[#b1121a] bg-[#8f141b] text-white'
+                                              : 'border-[#3d4554] bg-[#20242d] text-[#c7d0dc] hover:bg-[#323946]'
+                                          }`}
+                                          title={
+                                            inChannel
+                                              ? `Já no banco de S ${ch} (clique para ativar)`
+                                              : `Adicionar e carregar em S ${ch}`
+                                          }
+                                        >
+                                          S {ch}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {entry.targetSection === 'program' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyRestoreEntry(entry);
+                                      setStatusMsg(
+                                        `Program "${entry.name}" carregado.`
                                       );
                                     }}
                                     className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#323946]"
@@ -700,17 +790,18 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                     Carregar
                                   </button>
                                 )}
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveEntry(entry.id)}
-                                className="rounded border border-[#522428] bg-[#2e1619] px-2 py-0.5 text-[11px] text-[#f49a9f] hover:bg-[#472025]"
-                              >
-                                Remover
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveEntry(entry.id)}
+                                  className="rounded border border-[#522428] bg-[#2e1619] px-2 py-0.5 text-[11px] text-[#f49a9f] hover:bg-[#472025]"
+                                >
+                                  Remover
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}

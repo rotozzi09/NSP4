@@ -18,6 +18,7 @@ export interface OrganState {
   rotaryOn: boolean;
   rotarySpeed: RotarySpeed;
   rotaryDrive: number; // 0..1
+  presetName?: string;
 }
 
 export type PianoCategory = 'Electric' | 'Upright' | 'Grand' | 'Clav' | 'Digital' | 'Misc';
@@ -382,12 +383,23 @@ export interface LiveMidiConfig {
 
 export type TimbreFormat = 'ns4p' | 'npno' | 'nsmp4' | 'nsmp3' | 'sf2' | 'sf3' | 'sfz' | 'preset';
 
+export type TimbreCategory =
+  | 'pianos-acusticos'
+  | 'eps'
+  | 'rhodes'
+  | 'strings'
+  | 'synth-lead'
+  | 'pads'
+  | 'guitar'
+  | 'organ';
+
 export interface RestoreEntry {
   id: string;
   archivePath: string;
   name: string;
   format: TimbreFormat;
   targetSection: 'program' | 'organ' | 'piano' | 'synth' | 'other';
+  timbreCategory?: TimbreCategory;
   bank?: string;
   sizeBytes: number;
   cbinTag?: string;

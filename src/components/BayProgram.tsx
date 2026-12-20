@@ -554,6 +554,7 @@ export const BayProgram: React.FC<BayProgramProps> = ({
                   <span>
                     <span className="oled-tag-slot">
                       <span className={`oled-tag ${organEnabled ? '' : 'off'}`}>O</span>
+                      <span className={`oled-tag ${organEnabled ? '' : 'off'}`}>R</span>
                     </span>
                     <span className="prog-layer-text">{organEnabled ? organLabel : ''}</span>
                   </span>

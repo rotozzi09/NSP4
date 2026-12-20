@@ -1,8 +1,125 @@
 import { extractSf2Info } from '../audio/sf2Parser';
-import { PianoCategory, RestoreArchiveData, RestoreEntry, TimbreFormat } from '../types/nord';
+import {
+  PianoCategory,
+  PianoLayerId,
+  RestoreArchiveData,
+  RestoreEntry,
+  TimbreCategory,
+  TimbreFormat,
+} from '../types/nord';
 
-export function inferPianoCategory(nameOrPath: string): PianoCategory {
+export interface TimbreCategoryMeta {
+  id: TimbreCategory;
+  label: string;
+  shortLabel: string;
+  folder: string;
+  targetSection: 'piano' | 'synth' | 'organ';
+  pianoLayer?: PianoLayerId;
+  defaultPianoCat?: PianoCategory;
+  routingHint: string;
+}
+
+export const TIMBRE_CATEGORIES: TimbreCategoryMeta[] = [
+  {
+    id: 'pianos-acusticos',
+    label: 'Pianos Acústicos',
+    shortLabel: 'P. Acúst.',
+    folder: 'Piano/Pianos Acusticos',
+    targetSection: 'piano',
+    pianoLayer: 'A',
+    defaultPianoCat: 'Grand',
+    routingHint: 'P A',
+  },
+  {
+    id: 'eps',
+    label: "EP's",
+    shortLabel: "EP's",
+    folder: 'Piano/EPs',
+    targetSection: 'piano',
+    pianoLayer: 'B',
+    defaultPianoCat: 'Electric',
+    routingHint: 'P B',
+  },
+  {
+    id: 'rhodes',
+    label: 'Rhodes',
+    shortLabel: 'Rhodes',
+    folder: 'Piano/Rhodes',
+    targetSection: 'piano',
+    pianoLayer: 'B',
+    defaultPianoCat: 'Electric',
+    routingHint: 'P B',
+  },
+  {
+    id: 'strings',
+    label: 'Strings',
+    shortLabel: 'Strings',
+    folder: 'Sample/Strings',
+    targetSection: 'synth',
+    routingHint: 'S A/B/C',
+  },
+  {
+    id: 'synth-lead',
+    label: 'Synth / Lead',
+    shortLabel: 'Synth/Lead',
+    folder: 'Sample/Synth_Lead',
+    targetSection: 'synth',
+    routingHint: 'S A/B/C',
+  },
+  {
+    id: 'pads',
+    label: 'Pads',
+    shortLabel: 'Pads',
+    folder: 'Sample/Pads',
+    targetSection: 'synth',
+    routingHint: 'S A/B/C',
+  },
+  {
+    id: 'guitar',
+    label: 'Guitar',
+    shortLabel: 'Guitar',
+    folder: 'Sample/Guitar',
+    targetSection: 'synth',
+    routingHint: 'S A/B/C',
+  },
+  {
+    id: 'organ',
+    label: 'Organ',
+    shortLabel: 'Organ',
+    folder: 'Organ/Custom',
+    targetSection: 'organ',
+    routingHint: 'O R',
+  },
+];
+
+const CATEGORY_MAP = new Map<TimbreCategory, TimbreCategoryMeta>(
+  TIMBRE_CATEGORIES.map((c) => [c.id, c])
+);
+
+export function getTimbreCategoryMeta(cat: TimbreCategory): TimbreCategoryMeta {
+  return CATEGORY_MAP.get(cat) ?? TIMBRE_CATEGORIES[0];
+}
+
+export function isSupportedTimbreFileName(name: string): boolean {
+  return /\.(npno|nsmp4|nsmp3|sf2|sf3|sfz|ns4p|ns4l|ns4y|ns4n|ns4o)$/i.test(name);
+}
+
+export function inferPianoCategory(
+  nameOrPath: string,
+  timbreCategory?: TimbreCategory
+): PianoCategory {
   const s = nameOrPath.toLowerCase();
+  if (timbreCategory === 'eps' || timbreCategory === 'rhodes') {
+    if (/dx7|fm\b|digital|mks/.test(s)) return 'Digital';
+    if (/clav/.test(s)) return 'Clav';
+    return 'Electric';
+  }
+  if (timbreCategory === 'pianos-acusticos') {
+    if (/upright|bambino|amber|mellow|felt|rain|honky|queen|blueswede|black/.test(s)) {
+      return 'Upright';
+    }
+    return 'Grand';
+  }
   if (/clav/.test(s)) return 'Clav';
   if (/upright|bambino|amber|mellow|felt|rain|honky|queen|blueswede|black/.test(s)) return 'Upright';
   if (
@@ -14,6 +131,44 @@ export function inferPianoCategory(nameOrPath: string): PianoCategory {
   if (/dx7|fm\b|digital|mks/.test(s)) return 'Digital';
   if (/cp80|harpsichord|marimba|celesta|misc|vibraphone/.test(s)) return 'Misc';
   return 'Grand';
+}
+
+export function inferTimbreCategoryFromEntry(entry: {
+  archivePath: string;
+  name: string;
+  targetSection: RestoreEntry['targetSection'];
+  timbreCategory?: TimbreCategory;
+}): TimbreCategory | undefined {
+  if (entry.timbreCategory) return entry.timbreCategory;
+  if (entry.targetSection === 'program' || entry.targetSection === 'other') return undefined;
+
+  const s = `${entry.archivePath} ${entry.name}`.toLowerCase();
+  if (entry.targetSection === 'organ' || /\/organ\b|\borgan\b|orgao|órgão|\bb3\b|hammond|vox|farfisa/.test(s)) {
+    return 'organ';
+  }
+  if (entry.targetSection === 'piano') {
+    if (/rhodes|suit|tine|mki|mkii|mkv/.test(s)) return 'rhodes';
+    if (/\/eps\b|\bep\d|\beps\b|wurl|electric|digital|dx7|mks|clav/.test(s) && !/electric grand|cp80/.test(s)) {
+      return 'eps';
+    }
+    return 'pianos-acusticos';
+  }
+  if (/\/strings\b|\bstring|\bviol|\bcello|\borchestr/.test(s)) return 'strings';
+  if (/\/guitar\b|\bguitar|guitarr|\bstrat|\bnylon|\bacoustic gtr|\bles paul/.test(s)) return 'guitar';
+  if (/\/pads?\b|\bpad\b|\batmos|\bambient|\bshimmer/.test(s)) return 'pads';
+  return 'synth-lead';
+}
+
+export function getPianoTargetLayerForEntry(entry: {
+  archivePath: string;
+  name: string;
+  timbreCategory?: TimbreCategory;
+}): PianoLayerId {
+  if (entry.timbreCategory === 'pianos-acusticos') return 'A';
+  if (entry.timbreCategory === 'eps' || entry.timbreCategory === 'rhodes') return 'B';
+  const cat = inferPianoCategory(`${entry.archivePath} ${entry.name}`, entry.timbreCategory);
+  if (cat === 'Electric' || cat === 'Digital' || cat === 'Clav') return 'B';
+  return 'A';
 }
 
 const LFH_SIG = 0x04034b50;
@@ -146,10 +301,20 @@ function buildSf2RestoreEntries(options: {
   baseName: string;
   format: TimbreFormat;
   targetSection: RestoreEntry['targetSection'];
+  timbreCategory?: TimbreCategory;
   bytes: Uint8Array;
   isAdded?: boolean;
 }): RestoreEntry[] {
-  const { idPrefix, archivePath, baseName, format, targetSection, bytes, isAdded } = options;
+  const {
+    idPrefix,
+    archivePath,
+    baseName,
+    format,
+    targetSection,
+    timbreCategory,
+    bytes,
+    isAdded,
+  } = options;
   const info = extractSf2Info(bytes);
   const sf2SourceId = makeSf2SourceId(archivePath, bytes);
   const presets = info.presets;
@@ -173,6 +338,7 @@ function buildSf2RestoreEntries(options: {
         name: displayName,
         format,
         targetSection,
+        timbreCategory,
         sizeBytes: bytes.length,
         isAdded,
         rawBytes: bytes,
@@ -189,6 +355,7 @@ function buildSf2RestoreEntries(options: {
     name: presets.length > 1 && p.name ? p.name : `${baseName} #${p.preset + 1}`,
     format,
     targetSection,
+    timbreCategory,
     bank: `${String(p.bank).padStart(3, '0')}:${String(p.preset).padStart(3, '0')}`,
     sizeBytes: bytes.length,
     isAdded,
@@ -267,7 +434,22 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
       if (verMatch) productVersion = verMatch[1];
     }
 
-    const { format, targetSection } = detectFormat(entryPath);
+    const { format, targetSection: detectedSection } = detectFormat(entryPath);
+    const entryBaseName = fileBaseName(entryPath);
+    const inferredCat = inferTimbreCategoryFromEntry({
+      archivePath: entryPath,
+      name: entryBaseName,
+      targetSection: detectedSection,
+    });
+    const targetSection: RestoreEntry['targetSection'] =
+      inferredCat === 'organ' && (format === 'sf2' || format === 'sf3' || format === 'sfz' || format === 'nsmp4' || format === 'nsmp3')
+        ? 'organ'
+        : inferredCat &&
+          detectedSection !== 'program' &&
+          detectedSection !== 'other' &&
+          (format === 'sf2' || format === 'sf3')
+        ? getTimbreCategoryMeta(inferredCat).targetSection
+        : detectedSection;
     const cbin = rawBytes ? parseCbinTag(rawBytes) : {};
     const zonesCount =
       format === 'sfz' && rawBytes ? countSfzRegions(decoder.decode(rawBytes)) : undefined;
@@ -276,9 +458,10 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
       const sf2Items = buildSf2RestoreEntries({
         idPrefix: `entry-${i}-${entryPath}`,
         archivePath: entryPath,
-        baseName: fileBaseName(entryPath),
+        baseName: entryBaseName,
         format,
         targetSection,
+        timbreCategory: inferredCat,
         bytes: rawBytes,
       });
       entries.push(...sf2Items);
@@ -286,9 +469,10 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
       entries.push({
         id: `entry-${i}-${entryPath}`,
         archivePath: entryPath,
-        name: fileBaseName(entryPath),
+        name: entryBaseName,
         format,
         targetSection,
+        timbreCategory: inferredCat,
         bank: cbin.bank,
         sizeBytes: uncompSize || compSize,
         cbinTag: cbin.tag,
@@ -335,30 +519,42 @@ export function createEmptyRestoreArchive(): RestoreArchiveData {
 export function inspectTimbreEntries(
   fileName: string,
   buffer: ArrayBuffer,
-  preferredFolder?: 'Piano' | 'Sample' | 'Program'
+  selectedCategory?: TimbreCategory
 ): RestoreEntry[] {
   const bytes = new Uint8Array(buffer);
   const { format, targetSection: detectedSection } = detectFormat(fileName);
   const cbin = parseCbinTag(bytes);
   const decoder = new TextDecoder('utf-8', { fatal: false });
+  const baseName = fileBaseName(fileName);
 
+  const meta = selectedCategory ? getTimbreCategoryMeta(selectedCategory) : undefined;
   const targetSection: RestoreEntry['targetSection'] =
-    preferredFolder === 'Sample' && (format === 'sf2' || format === 'sf3')
-      ? 'synth'
-      : preferredFolder === 'Piano' && (format === 'sf2' || format === 'sf3')
-      ? 'piano'
+    format === 'ns4p'
+      ? 'program'
+      : meta
+      ? meta.targetSection
       : detectedSection;
 
+  const timbreCategory: TimbreCategory | undefined =
+    targetSection === 'program' || targetSection === 'other'
+      ? undefined
+      : selectedCategory ??
+        inferTimbreCategoryFromEntry({
+          archivePath: fileName,
+          name: baseName,
+          targetSection,
+        });
+
   const folder =
-    preferredFolder ??
-    (format === 'npno' || format === 'sf2' || format === 'sf3'
-      ? 'Piano/Custom'
-      : format === 'ns4p'
+    format === 'ns4p'
       ? 'Program/Bank G'
-      : 'Sample/Custom');
+      : meta
+      ? meta.folder
+      : format === 'npno' || format === 'sf2' || format === 'sf3'
+      ? 'Piano/Pianos Acusticos'
+      : 'Sample/Synth_Lead';
 
   const archivePath = `${folder}/${fileName}`;
-  const baseName = fileBaseName(fileName);
   const idBase = `added-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   if (format === 'sf2' || format === 'sf3') {
@@ -368,6 +564,7 @@ export function inspectTimbreEntries(
       baseName,
       format,
       targetSection,
+      timbreCategory,
       bytes,
       isAdded: true,
     });
@@ -388,6 +585,7 @@ export function inspectTimbreEntries(
       name: displayName,
       format,
       targetSection,
+      timbreCategory,
       bank: cbin.bank,
       sizeBytes: bytes.length,
       cbinTag: cbin.tag,
@@ -401,9 +599,9 @@ export function inspectTimbreEntries(
 export function inspectSingleTimbreFile(
   fileName: string,
   buffer: ArrayBuffer,
-  preferredFolder?: 'Piano' | 'Sample' | 'Program'
+  selectedCategory?: TimbreCategory
 ): RestoreEntry {
-  return inspectTimbreEntries(fileName, buffer, preferredFolder)[0];
+  return inspectTimbreEntries(fileName, buffer, selectedCategory)[0];
 }
 
 /**
