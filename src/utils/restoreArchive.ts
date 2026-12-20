@@ -296,6 +296,49 @@ function makeSf2SourceId(fileName: string, bytes: Uint8Array): string {
   return `sf2-${fileBaseName(fileName).toLowerCase().replace(/[^a-z0-9]/g, '_')}-${bytes.length}-${hash}`;
 }
 
+function formatSingleSf2DisplayName(baseName: string, internalName: string): string {
+  const normBase = baseName.toLowerCase().trim();
+  const normInternal = internalName.toLowerCase().trim();
+  if (!normInternal) return baseName;
+  if (normInternal.includes(normBase)) return internalName;
+  if (normBase.includes(normInternal)) return baseName;
+  return `${baseName} · ${internalName}`;
+}
+
+function formatMultiSf2DisplayName(baseName: string, presetName: string, bank: number, preset: number): string {
+  const cleanPreset = presetName.trim() || `#${preset + 1}`;
+  const normBase = baseName.toLowerCase().trim();
+  const normPreset = cleanPreset.toLowerCase();
+  if (normPreset.includes(normBase)) return cleanPreset;
+  const tag = bank > 0 ? `${bank}:${String(preset).padStart(3, '0')} ` : '';
+  return `${baseName} · ${tag}${cleanPreset}`;
+}
+
+export function ensureUniqueEntryNames(
+  newEntries: RestoreEntry[],
+  existingEntries: RestoreEntry[] = []
+): RestoreEntry[] {
+  const used = new Set<string>();
+  for (const e of existingEntries) {
+    if (e.name) used.add(e.name.toLowerCase());
+  }
+  return newEntries.map((entry) => {
+    const base = entry.name || 'Timbre';
+    if (!used.has(base.toLowerCase())) {
+      used.add(base.toLowerCase());
+      return entry;
+    }
+    let counter = 2;
+    let candidate = `${base} #${counter}`;
+    while (used.has(candidate.toLowerCase())) {
+      counter++;
+      candidate = `${base} #${counter}`;
+    }
+    used.add(candidate.toLowerCase());
+    return { ...entry, name: candidate };
+  });
+}
+
 function buildSf2RestoreEntries(options: {
   idPrefix: string;
   archivePath: string;
@@ -323,15 +366,7 @@ function buildSf2RestoreEntries(options: {
   if (presets.length <= 1) {
     const preset = presets[0];
     const internalName = preset?.name || info.bankName || '';
-    const normBase = baseName.toLowerCase().trim();
-    const normInternal = internalName.toLowerCase().trim();
-    const displayName = !normInternal
-      ? baseName
-      : normInternal.includes(normBase)
-      ? internalName
-      : normBase.includes(normInternal)
-      ? baseName
-      : `${baseName} · ${internalName}`;
+    const displayName = formatSingleSf2DisplayName(baseName, internalName);
     return [
       {
         id: idPrefix,
@@ -353,7 +388,7 @@ function buildSf2RestoreEntries(options: {
   return presets.map((p, idx) => ({
     id: `${idPrefix}-p${p.bank}-${p.preset}-${idx}`,
     archivePath,
-    name: presets.length > 1 && p.name ? p.name : `${baseName} #${p.preset + 1}`,
+    name: formatMultiSf2DisplayName(baseName, p.name || '', p.bank, p.preset),
     format,
     targetSection,
     timbreCategory,
@@ -488,7 +523,7 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
     productVersion: productVersion || 'NS4 Restore',
     manifestXml,
     totalBytes: bytes.length,
-    entries,
+    entries: ensureUniqueEntryNames(entries),
   };
 }
 
@@ -666,15 +701,7 @@ export async function inspectTimbreFileLazy(
     if (presets.length <= 1) {
       const preset = presets[0];
       const internalName = preset?.name || info.bankName || '';
-      const normBase = baseName.toLowerCase().trim();
-      const normInternal = internalName.toLowerCase().trim();
-      const displayName = !normInternal
-        ? baseName
-        : normInternal.includes(normBase)
-        ? internalName
-        : normBase.includes(normInternal)
-        ? baseName
-        : `${baseName} · ${internalName}`;
+      const displayName = formatSingleSf2DisplayName(baseName, internalName);
       return [
         {
           id: idBase,
@@ -696,7 +723,7 @@ export async function inspectTimbreFileLazy(
     return presets.map((p, idx) => ({
       id: `${idBase}-p${p.bank}-${p.preset}-${idx}`,
       archivePath,
-      name: p.name || `${baseName} #${p.preset + 1}`,
+      name: formatMultiSf2DisplayName(baseName, p.name || '', p.bank, p.preset),
       format: effectiveFormat,
       targetSection,
       timbreCategory,

@@ -388,7 +388,7 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                 z.scaleTuning = std::max(0, getI(kGenScaleTuning, 100) + getPAdd(kGenScaleTuning));
 
                 const int attenCb = std::clamp(getI(kGenInitialAttenuation, 0) + getPAdd(kGenInitialAttenuation), 0, 1440);
-                z.attenuationGain = std::pow(10.0f, -static_cast<float>(attenCb) / 500.0f);
+                z.attenuationGain = std::pow(10.0f, -static_cast<float>(attenCb) / 200.0f);
 
                 const int panRaw = std::clamp(getI(kGenPan, 0) + getPAdd(kGenPan), -500, 500);
                 z.pan = static_cast<float>(panRaw) / 500.0f;
@@ -400,7 +400,7 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                 z.holdSec = timecentToSec(getI(kGenHoldVolEnv, -12000) + getPAdd(kGenHoldVolEnv), 0.0f);
                 z.decaySec = timecentToSec(getI(kGenDecayVolEnv, -12000) + getPAdd(kGenDecayVolEnv), 0.005f);
                 const int sustainCb = std::clamp(getI(kGenSustainVolEnv, 0) + getPAdd(kGenSustainVolEnv), 0, 1000);
-                z.sustainLevel = sustainCb >= 980 ? 0.001f : std::pow(10.0f, -static_cast<float>(sustainCb) / 500.0f);
+                z.sustainLevel = sustainCb >= 980 ? 0.001f : std::pow(10.0f, -static_cast<float>(sustainCb) / 200.0f);
                 z.releaseSec = timecentToSec(getI(kGenReleaseVolEnv, -12000) + getPAdd(kGenReleaseVolEnv), 0.02f);
 
                 int mode = 0;

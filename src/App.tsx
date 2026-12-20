@@ -23,6 +23,7 @@ import { MenuModal } from './components/MenuModal';
 import { PalcoBayId, PalcoHologramCard } from './components/PalcoHologramCard';
 import { PalcoPluginRacks } from './components/PalcoPluginRacks';
 import { MidiLearnContext } from './context/MidiLearnContext';
+import { MIDI_TARGET_META_MAP } from './data/midiTargets';
 import { FACTORY_PROGRAMS } from './data/presets';
 import {
   EffectsState,
@@ -424,21 +425,57 @@ export default function App() {
     outputGain: 1.0,
     monoSum: false,
   }));
-  const [midiConfig, setMidiConfig] = useState<LiveMidiConfig>({
-    selectedInputId: 'all',
-    globalChannel: 'omni',
-    velocityCurve: 'medium',
-    sustainPolarity: 'normal',
-    programChangeEnabled: true,
-    ccMappings: DEFAULT_NS4_MIDI_MAPPINGS,
+  const MIDI_STORAGE_KEY = 'nord-stage4-midi-config-v1';
+  const [midiConfig, setMidiConfig] = useState<LiveMidiConfig>(() => {
+    const fallback: LiveMidiConfig = {
+      selectedInputId: 'all',
+      globalChannel: 'omni',
+      velocityCurve: 'medium',
+      sustainPolarity: 'normal',
+      programChangeEnabled: true,
+      ccMappings: DEFAULT_NS4_MIDI_MAPPINGS,
+    };
+    try {
+      const raw = window.localStorage.getItem(MIDI_STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw) as Partial<LiveMidiConfig>;
+      return {
+        ...fallback,
+        ...parsed,
+        ccMappings: Array.isArray(parsed.ccMappings) ? parsed.ccMappings : fallback.ccMappings,
+      };
+    } catch {
+      return fallback;
+    }
   });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(midiConfig));
+    } catch {
+      // ignore quota/storage errors
+    }
+  }, [midiConfig]);
+
   const [midiLearnTargetId, setMidiLearnTargetId] = useState<string | null>(null);
   const [learnMode, setLearnMode] = useState(false);
   const [armedTarget, setArmedTarget] = useState<MidiTargetParam | null>(null);
+  const [midiLearnToast, setMidiLearnToast] = useState<string | null>(null);
+  const midiLearnToastTimerRef = useRef<number | null>(null);
   const learnModeRef = useRef(learnMode);
   learnModeRef.current = learnMode;
   const armedTargetRef = useRef(armedTarget);
   armedTargetRef.current = armedTarget;
+
+  const flashMidiLearnToast = useCallback((msg: string) => {
+    if (midiLearnToastTimerRef.current !== null) {
+      window.clearTimeout(midiLearnToastTimerRef.current);
+    }
+    setMidiLearnToast(msg);
+    midiLearnToastTimerRef.current = window.setTimeout(() => {
+      setMidiLearnToast(null);
+      midiLearnToastTimerRef.current = null;
+    }, 3200);
+  }, []);
 
   const mappedCcByTarget = useMemo(() => {
     const map: Partial<Record<MidiTargetParam, number>> = {};
@@ -449,6 +486,10 @@ export default function App() {
   }, [midiConfig.ccMappings]);
 
   const [lastMidiMonitor, setLastMidiMonitor] = useState('Aguardando MIDI...');
+  const [sf2StatusNotice, setSf2StatusNotice] = useState<{
+    kind: 'info' | 'ok' | 'error';
+    text: string;
+  } | null>(null);
   const [restoreArchive, setRestoreArchive] = useState<RestoreArchiveData | null>(null);
   const [synthChannelTimbres, setSynthChannelTimbres] = useState<Record<SynthLayerId, string[]>>({
     A: [],
@@ -619,6 +660,28 @@ export default function App() {
     if (!isNativeHost) return;
     return subscribeJuceEvent<NativeSf2StatusPayload>('sf2Status', (payload) => {
       const action = juceSf2Bridge.handleNativeStatus(payload);
+      if (payload?.status === 'loaded') {
+        const detail = payload.presets
+          ? ` (${payload.presets} preset(s), ${payload.zones ?? 0} zona(s) PCM)`
+          : '';
+        setSf2StatusNotice({
+          kind: 'ok',
+          text: `SF2 carregado no motor nativo${detail}.`,
+        });
+      } else if (payload?.status === 'failed') {
+        const reasonMap: Record<string, string> = {
+          base64: 'erro ao decodificar blocos base64',
+          truncated: 'transferência incompleta/truncada',
+          too_small: 'arquivo muito pequeno ou vazio',
+          missing_upload: 'sessão de upload perdida',
+          parse_error: 'formato SF2 inválido ou comprimido (SF3/Ogg não suportado)',
+        };
+        const why = (payload.reason && reasonMap[payload.reason]) || payload.reason || 'erro interno';
+        setSf2StatusNotice({
+          kind: 'error',
+          text: `Falha ao carregar SF2 no motor nativo: ${why}.`,
+        });
+      }
       if (action === 'retry') {
         setSf2RetryTick((n) => n + 1);
       }
@@ -651,16 +714,44 @@ export default function App() {
         if (!entry || !entry.sf2SourceId || seenIds.has(entry.sf2SourceId)) continue;
         seenIds.add(entry.sf2SourceId);
         if (isNativeHost) {
-          if (juceSf2Bridge.isUploaded(entry.sf2SourceId) || juceSf2Bridge.isFailed(entry.sf2SourceId)) {
+          if (
+            juceSf2Bridge.isUploaded(entry.sf2SourceId) ||
+            juceSf2Bridge.isPending(entry.sf2SourceId) ||
+            juceSf2Bridge.isFailed(entry.sf2SourceId)
+          ) {
             continue;
           }
         }
         const bytes = await timbreFileStore.readBytesForEntry(entry);
-        if (cancelled || !bytes) continue;
+        if (cancelled) return;
+        if (!bytes) {
+          setSf2StatusNotice({
+            kind: 'error',
+            text: `Arquivo "${entry.name}" não está mais acessível. Reimporte o arquivo .sf2.`,
+          });
+          continue;
+        }
         if (isNativeHost) {
+          setSf2StatusNotice({
+            kind: 'info',
+            text: `Enviando "${entry.name}" para o motor nativo...`,
+          });
           await juceSf2Bridge.ensureUploaded(entry.sf2SourceId, bytes);
         } else {
-          nordEngine.registerSf2Bytes(entry.sf2SourceId, bytes);
+          const parsed = nordEngine.registerSf2Bytes(entry.sf2SourceId, bytes);
+          if (parsed && !parsed.isCompressedSf3) {
+            setSf2StatusNotice({
+              kind: 'ok',
+              text: `SF2 "${entry.name}" carregado (${parsed.presets.length} preset(s) PCM).`,
+            });
+          } else {
+            setSf2StatusNotice({
+              kind: 'error',
+              text: parsed?.isCompressedSf3
+                ? `"${entry.name}" é SF3 comprimido (Ogg) — não possui decoder PCM.`
+                : `Falha ao decodificar SF2 "${entry.name}".`,
+            });
+          }
         }
       }
     })();
@@ -1223,42 +1314,201 @@ export default function App() {
     };
   }, [master.octaveShift, handleNoteDown, handleNoteUp, handlePanic]);
 
-  // Web MIDI Support with Live Channel, Velocity Curve, Sustain Polarity, CC Mapping & MIDI Learn
+  // Web MIDI + Native JUCE MIDI CC Support with Live Channel, Velocity Curve, Sustain Polarity & Full Click-to-Learn
   const midiConfigRef = useRef(midiConfig);
   midiConfigRef.current = midiConfig;
   const midiLearnRef = useRef(midiLearnTargetId);
   midiLearnRef.current = midiLearnTargetId;
 
-  useEffect(() => {
-    if (!navigator.requestMIDIAccess) return;
-    let activeAccess: MIDIAccess | null = null;
-
-    const handleMappedCc = (target: LiveMidiConfig['ccMappings'][number]['target'], norm: number, rawVal: number) => {
+  const applyMappedMidiCc = useCallback(
+    (target: MidiTargetParam, norm: number, rawVal: number) => {
+      const boolVal = rawVal >= 64;
+      const risingEdge = rawVal >= 64;
       if (target === 'masterLevel') setMaster((m) => ({ ...m, masterLevel: norm }));
       else if (target === 'modWheel') setMaster((m) => ({ ...m, modWheel: norm }));
       else if (target === 'sustain') {
         const inv = midiConfigRef.current.sustainPolarity === 'inverted';
-        const down = inv ? rawVal < 64 : rawVal >= 64;
-        setMaster((m) => ({ ...m, sustain: down }));
-      } else if (target === 'rotarySpeed') {
-        setOrgan((o) => ({
-          ...o,
-          rotaryOn: true,
-          rotarySpeed: rawVal >= 64 ? 'fast' : 'slow',
-        }));
-      } else if (target === 'organLevelA') setOrgan((o) => ({ ...o, levelA: norm }));
+        setMaster((m) => ({ ...m, sustain: inv ? rawVal < 64 : rawVal >= 64 }));
+      } else if (target === 'rotaryOn') setOrgan((o) => ({ ...o, rotaryOn: boolVal }));
+      else if (target === 'rotaryDrive') setOrgan((o) => ({ ...o, rotaryDrive: norm }));
+      else if (target === 'rotarySpeed') {
+        setOrgan((o) => ({ ...o, rotaryOn: true, rotarySpeed: boolVal ? 'fast' : 'slow' }));
+      } else if (target === 'rotaryStop') {
+        setOrgan((o) => ({ ...o, rotarySpeed: boolVal ? 'stop' : 'slow' }));
+      } else if (target === 'organEnabled') setOrgan((o) => ({ ...o, enabled: boolVal }));
+      else if (target === 'organLayerA') setOrgan((o) => ({ ...o, layerA: boolVal }));
+      else if (target === 'organLayerB') setOrgan((o) => ({ ...o, layerB: boolVal }));
+      else if (target === 'organLevelA') setOrgan((o) => ({ ...o, levelA: norm }));
+      else if (target === 'organLevelB') setOrgan((o) => ({ ...o, levelB: norm }));
+      else if (target === 'organVibratoOn') {
+        setOrgan((o) => ({ ...o, vibrato: boolVal ? (o.vibrato === 'off' ? 'C3' : o.vibrato) : 'off' }));
+      } else if (target === 'organPercOn') {
+        setOrgan((o) => ({ ...o, percussion: boolVal ? (o.percussion === 'off' ? '3rd' : o.percussion) : 'off' }));
+      } else if (target === 'organPercSoft') setOrgan((o) => ({ ...o, percSoft: boolVal }));
+      else if (target === 'organPercFast') setOrgan((o) => ({ ...o, percFast: boolVal }));
+      else if (target.startsWith('organDrawbar')) {
+        const idx = Number(target.replace('organDrawbar', '')) - 1;
+        if (idx >= 0 && idx < 9) {
+          const drawVal = Math.max(0, Math.min(8, Math.round(norm * 8)));
+          setOrgan((o) => {
+            const nextBars = [...o.drawbars] as OrganState['drawbars'];
+            nextBars[idx] = drawVal;
+            return { ...o, drawbars: nextBars };
+          });
+        }
+      } else if (target === 'pianoEnabled') setPiano((p) => patchPianoState(p, { enabled: boolVal }));
+      else if (target === 'pianoLayerA') setPiano((p) => patchPianoState(p, { layerA: boolVal }));
+      else if (target === 'pianoLayerB') setPiano((p) => patchPianoState(p, { layerB: boolVal }));
       else if (target === 'pianoLevelA') setPiano((p) => ({ ...p, levelA: norm }));
+      else if (target === 'pianoLevelB') setPiano((p) => ({ ...p, levelB: norm }));
+      else if (target === 'pianoPedNoise') setPiano((p) => patchPianoState(p, { pedNoise: boolVal }));
+      else if (target === 'pianoSelectLayerA' && risingEdge) setPiano((p) => switchPianoActiveLayer(p, 'A'));
+      else if (target === 'pianoSelectLayerB' && risingEdge) setPiano((p) => switchPianoActiveLayer(p, 'B'));
+      else if (target === 'synthEnabled') setSynth((s) => patchSynthState(s, { enabled: boolVal }));
+      else if (target === 'synthLayerA') setSynth((s) => patchSynthState(s, { layerA: boolVal }));
+      else if (target === 'synthLayerB') setSynth((s) => patchSynthState(s, { layerB: boolVal }));
+      else if (target === 'synthLayerC') setSynth((s) => patchSynthState(s, { layerC: boolVal }));
       else if (target === 'synthLevelA') setSynth((s) => ({ ...s, levelA: norm }));
+      else if (target === 'synthLevelB') setSynth((s) => ({ ...s, levelB: norm }));
+      else if (target === 'synthLevelC') setSynth((s) => ({ ...s, levelC: norm }));
       else if (target === 'synthCutoff') setSynth((s) => patchSynthState(s, { cutoff: norm }));
       else if (target === 'synthResonance') setSynth((s) => patchSynthState(s, { resonance: norm }));
+      else if (target === 'synthFilterEnvAmt') setSynth((s) => patchSynthState(s, { filterEnv: norm }));
+      else if (target === 'synthFilterOn') setSynth((s) => patchSynthState(s, { filterEnabled: boolVal }));
+      else if (target === 'synthFilterEnvOn') setSynth((s) => patchSynthState(s, { filterEnvEnabled: boolVal }));
       else if (target === 'synthAttack') setSynth((s) => patchSynthState(s, { attack: norm }));
       else if (target === 'synthRelease') setSynth((s) => patchSynthState(s, { release: norm }));
-      else if (target === 'delayWet') {
-        setEffects((fx) => ({ ...fx, delay: { ...fx.delay, dryWet: norm } }));
-      } else if (target === 'reverbWet') {
-        setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, dryWet: norm } }));
+      else if (target === 'synthDetune') setSynth((s) => patchSynthState(s, { detune: Number((norm * 10).toFixed(1)) }));
+      else if (target === 'synthGlide') setSynth((s) => patchSynthState(s, { glide: norm }));
+      else if (target === 'synthUnison') setSynth((s) => patchSynthState(s, { unison: norm }));
+      else if (target === 'synthLfoAmount') setSynth((s) => patchSynthState(s, { lfoAmount: norm }));
+      else if (target === 'synthLfoRate') setSynth((s) => patchSynthState(s, { lfoRate: norm }));
+      else if (target === 'synthArpRate') setSynth((s) => patchSynthState(s, { arpRateValue: norm }));
+      else if (target === 'synthArpRange') {
+        const oct = Math.max(1, Math.min(4, 1 + Math.round(norm * 3))) as 1 | 2 | 3 | 4;
+        setSynth((s) => patchSynthState(s, { arpOctaves: oct }));
+      } else if (target === 'synthArpRun') setSynth((s) => patchSynthState(s, { arpEnabled: boolVal }));
+      else if (target === 'synthKbHold') setSynth((s) => patchSynthState(s, { kbHold: boolVal }));
+      else if (target === 'synthMode') setSynth((s) => patchSynthState(s, { samplesMode: boolVal }));
+      else if (target === 'synthVibratoOn') {
+        setSynth((s) => patchSynthState(s, { vibratoMode: boolVal ? 'on' : 'off' }));
+      } else if (target === 'fxEnabled') setEffects((fx) => ({ ...fx, enabled: boolVal }));
+      else if (target === 'fxFocusOrgan' && risingEdge) setFxFocus('organ');
+      else if (target === 'fxFocusPiano' && risingEdge) setFxFocus('piano');
+      else if (target === 'fxFocusSynth' && risingEdge) setFxFocus('synth');
+      else if (target === 'fxMod1On') setEffects((fx) => ({ ...fx, mod1: { ...fx.mod1, enabled: boolVal } }));
+      else if (target === 'fxMod1Rate') setEffects((fx) => ({ ...fx, mod1: { ...fx.mod1, rate: norm } }));
+      else if (target === 'fxMod1Amount') setEffects((fx) => ({ ...fx, mod1: { ...fx.mod1, amount: norm } }));
+      else if (target === 'fxMod2On') setEffects((fx) => ({ ...fx, mod2: { ...fx.mod2, enabled: boolVal } }));
+      else if (target === 'fxMod2Rate') setEffects((fx) => ({ ...fx, mod2: { ...fx.mod2, rate: norm } }));
+      else if (target === 'fxMod2Amount') setEffects((fx) => ({ ...fx, mod2: { ...fx.mod2, amount: norm } }));
+      else if (target === 'fxAmpOn') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, enabled: boolVal } }));
+      else if (target === 'fxAmpDrive') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, drive: norm } }));
+      else if (target === 'fxAmpMidFreq') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, midFreq: norm } }));
+      else if (target === 'fxAmpBass') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, bass: norm } }));
+      else if (target === 'fxAmpMid') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, mid: norm } }));
+      else if (target === 'fxAmpTreble') setEffects((fx) => ({ ...fx, amp: { ...fx.amp, treble: norm } }));
+      else if (target === 'fxDelayOn') setEffects((fx) => ({ ...fx, delay: { ...fx.delay, enabled: boolVal } }));
+      else if (target === 'fxDelayTempo') setEffects((fx) => ({ ...fx, delay: { ...fx.delay, tempo: norm } }));
+      else if (target === 'fxDelayFeedback') setEffects((fx) => ({ ...fx, delay: { ...fx.delay, feedback: norm } }));
+      else if (target === 'delayWet') setEffects((fx) => ({ ...fx, delay: { ...fx.delay, dryWet: norm } }));
+      else if (target === 'fxCompOn') setEffects((fx) => ({ ...fx, comp: { ...fx.comp, enabled: boolVal } }));
+      else if (target === 'fxCompAmount') setEffects((fx) => ({ ...fx, comp: { ...fx.comp, amount: norm } }));
+      else if (target === 'fxReverbOn') setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, enabled: boolVal } }));
+      else if (target === 'reverbWet') setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, dryWet: norm } }));
+      else if (target === 'panic' && risingEdge) handlePanic();
+      else if (target === 'liveMode') setLiveMode(boolVal);
+      else if (target === 'scene2') setScene2(boolVal);
+      else if (target.startsWith('programSlot') && risingEdge) {
+        const slotIdx = Number(target.replace('programSlot', '')) - 1;
+        if (slotIdx >= 0 && slotIdx < programs.length) handleSelectProgram(slotIdx);
+      }
+    },
+    [handlePanic, handleSelectProgram, programs.length]
+  );
+
+  const handleIncomingMidiCc = useCallback(
+    (ccNum: number, rawVal: number, ch: number) => {
+      setLastMidiMonitor(`CC #${ccNum} = ${rawVal} · Ch ${ch}`);
+      if (learnModeRef.current && armedTargetRef.current) {
+        const target = armedTargetRef.current;
+        const friendlyLabel = MIDI_TARGET_META_MAP[target]?.label ?? target;
+        setMidiConfig((prev) => ({
+          ...prev,
+          ccMappings: [
+            ...prev.ccMappings.filter((m) => m.target !== target && m.cc !== ccNum),
+            {
+              id: `map-${target}`,
+              cc: ccNum,
+              channel: 'omni',
+              target,
+              label: friendlyLabel,
+            },
+          ],
+        }));
+        setArmedTarget(null);
+        setLastMidiMonitor(`Gravado: CC #${ccNum} → ${friendlyLabel}`);
+        flashMidiLearnToast(`CC #${ccNum} gravado → ${friendlyLabel}`);
+        return;
+      }
+      if (midiLearnRef.current) {
+        const learnId = midiLearnRef.current;
+        setMidiConfig((prev) => ({
+          ...prev,
+          ccMappings: prev.ccMappings.map((m) =>
+            m.id === learnId ? { ...m, cc: ccNum } : m
+          ),
+        }));
+        setMidiLearnTargetId(null);
+        return;
+      }
+      const norm = rawVal / 127;
+      midiConfigRef.current.ccMappings.forEach((m) => {
+        if (m.cc === ccNum) applyMappedMidiCc(m.target, norm, rawVal);
+      });
+    },
+    [applyMappedMidiCc, flashMidiLearnToast]
+  );
+
+  // Escape exits MIDI Learn mode; Delete/Backspace removes mapping on the armed control
+  useEffect(() => {
+    if (!learnMode) return;
+    const onLearnKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setLearnMode(false);
+        setArmedTarget(null);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && armedTargetRef.current) {
+        e.preventDefault();
+        const target = armedTargetRef.current;
+        const friendlyLabel = MIDI_TARGET_META_MAP[target]?.label ?? target;
+        setMidiConfig((prev) => ({
+          ...prev,
+          ccMappings: prev.ccMappings.filter((m) => m.target !== target),
+        }));
+        setArmedTarget(null);
+        flashMidiLearnToast(`Mapeamento removido: ${friendlyLabel}`);
       }
     };
+    window.addEventListener('keydown', onLearnKey);
+    return () => window.removeEventListener('keydown', onLearnKey);
+  }, [learnMode, flashMidiLearnToast]);
+
+  // Native JUCE hardware MIDI CC forwarding (ensures MIDI Learn works even when WebMIDI is unavailable in WebView)
+  useEffect(() => {
+    if (!isNativeHost) return;
+    return subscribeJuceEvent<{ channel: number; cc: number; value: number }>('midiCc', (payload) => {
+      if (!payload) return;
+      const cfg = midiConfigRef.current;
+      const ch = payload.channel ?? 1;
+      if (cfg.globalChannel !== 'omni' && cfg.globalChannel !== ch) return;
+      handleIncomingMidiCc(payload.cc, payload.value, ch);
+    });
+  }, [isNativeHost, handleIncomingMidiCc]);
+
+  useEffect(() => {
+    if (!navigator.requestMIDIAccess) return;
+    let activeAccess: MIDIAccess | null = null;
 
     const bindInputs = (access: MIDIAccess) => {
       const selectedId = midiConfigRef.current.selectedInputId;
@@ -1291,42 +1541,7 @@ export default function App() {
           } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
             handleNoteUp(d1);
           } else if (status === 0xb0) {
-            setLastMidiMonitor(`CC #${d1} = ${d2} · Ch ${ch}`);
-            if (learnModeRef.current && armedTargetRef.current) {
-              const target = armedTargetRef.current;
-              const ccNum = d1;
-              setMidiConfig((prev) => ({
-                ...prev,
-                ccMappings: [
-                  ...prev.ccMappings.filter((m) => m.target !== target),
-                  {
-                    id: `map-${target}`,
-                    cc: ccNum,
-                    channel: 'omni',
-                    target,
-                    label: target,
-                  },
-                ],
-              }));
-              setArmedTarget(null);
-              setLastMidiMonitor(`MIDI Learn: CC #${ccNum} -> ${target}`);
-              return;
-            }
-            if (midiLearnRef.current) {
-              const learnId = midiLearnRef.current;
-              setMidiConfig((prev) => ({
-                ...prev,
-                ccMappings: prev.ccMappings.map((m) =>
-                  m.id === learnId ? { ...m, cc: d1 } : m
-                ),
-              }));
-              setMidiLearnTargetId(null);
-              return;
-            }
-            const norm = d2 / 127;
-            cfg.ccMappings.forEach((m) => {
-              if (m.cc === d1) handleMappedCc(m.target, norm, d2);
-            });
+            handleIncomingMidiCc(d1, d2, ch);
           } else if (status === 0xc0 && cfg.programChangeEnabled) {
             setLastMidiMonitor(`ProgChange #${d1 + 1} · Ch ${ch}`);
             handleSelectProgram(d1 % programs.length);
@@ -1356,7 +1571,7 @@ export default function App() {
         });
       }
     };
-  }, [handleNoteDown, handleNoteUp, handleSelectProgram, programs.length, midiConfig.selectedInputId]);
+  }, [handleNoteDown, handleNoteUp, handleSelectProgram, handleIncomingMidiCc, programs.length, midiConfig.selectedInputId]);
 
   // Viewport Zoom & Fit Logic (exact parity with panel.js)
   const applyZoom = useCallback(
@@ -1642,14 +1857,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              className={`tb-btn ${learnMode ? 'active' : ''}`}
+              className={`tb-btn ${learnMode ? 'midi-learn-active' : ''}`}
               onClick={() => {
                 setLearnMode((prev) => !prev);
                 setArmedTarget(null);
               }}
-              title="MIDI Learn: Ative para mapear controles físicos MIDI"
+              title="Mapear MIDI: clique aqui, clique no controle desejado e mexa no controlador MIDI"
             >
-              {learnMode ? (armedTarget ? `Mapeando [${armedTarget}]` : 'Aguardando Alvo...') : 'MIDI Learn'}
+              {learnMode ? 'Sair Mapeamento' : 'Mapear MIDI'}
             </button>
             <button
               type="button"
@@ -1662,6 +1877,62 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {(learnMode || midiLearnToast) && (
+        <div className={`midi-learn-banner ${!armedTarget && midiLearnToast ? 'saved' : ''}`}>
+          <span className="ml-badge">
+            {armedTarget ? 'Aguardando MIDI' : midiLearnToast ? 'Gravado' : 'Mapear MIDI'}
+          </span>
+          <span className="ml-msg">
+            {armedTarget ? (
+              <>
+                Mexa em um knob/fader/botão no controlador MIDI para{' '}
+                <strong>{MIDI_TARGET_META_MAP[armedTarget]?.label ?? armedTarget}</strong>
+                {mappedCcByTarget[armedTarget] !== undefined
+                  ? ` (atual: CC #${mappedCcByTarget[armedTarget]})`
+                  : ''}
+              </>
+            ) : midiLearnToast ? (
+              <strong>{midiLearnToast}</strong>
+            ) : (
+              <>
+                Clique em qualquer controle destacado (<strong>amarelo</strong> = livre,{' '}
+                <strong>verde</strong> = já mapeado).
+              </>
+            )}
+          </span>
+          {armedTarget && mappedCcByTarget[armedTarget] !== undefined && (
+            <button
+              type="button"
+              className="ml-btn danger"
+              onClick={() => {
+                const target = armedTarget;
+                const friendlyLabel = MIDI_TARGET_META_MAP[target]?.label ?? target;
+                setMidiConfig((prev) => ({
+                  ...prev,
+                  ccMappings: prev.ccMappings.filter((m) => m.target !== target),
+                }));
+                setArmedTarget(null);
+                flashMidiLearnToast(`Mapeamento removido: ${friendlyLabel}`);
+              }}
+            >
+              Limpar CC
+            </button>
+          )}
+          {learnMode && (
+            <button
+              type="button"
+              className="ml-btn"
+              onClick={() => {
+                setLearnMode(false);
+                setArmedTarget(null);
+              }}
+            >
+              Concluir (Esc)
+            </button>
+          )}
+        </div>
+      )}
 
       <main
         className={`viewport ${focusSection !== 'full' && focusSection !== 'palco' ? 'module-focused' : ''} ${
@@ -1797,22 +2068,33 @@ export default function App() {
                   <div
                     className="panel-bays"
                     data-focus-section={focusSection}
+                    data-midi-learn={learnMode ? 'true' : undefined}
                     data-palco-hovered={focusSection === 'palco' ? hoveredPalco?.bayId ?? '' : ''}
-                    onClick={(e) => {
-                      if (learnMode) {
-                        const targetEl = (e.target as HTMLElement).closest('[data-midi-target]');
-                        if (targetEl) {
-                          const tParam = targetEl.getAttribute('data-midi-target') as MidiTargetParam;
-                          if (tParam) {
-                            setArmedTarget(tParam);
-                            e.stopPropagation();
-                            e.preventDefault();
-                            return;
-                          }
+                    onPointerDownCapture={(e) => {
+                      if (!learnMode) return;
+                      const targetEl = (e.target as HTMLElement).closest('[data-midi-target]');
+                      if (targetEl) {
+                        const tParam = targetEl.getAttribute('data-midi-target') as MidiTargetParam;
+                        if (tParam) {
+                          setArmedTarget(tParam);
+                          e.stopPropagation();
+                          e.preventDefault();
                         }
                       }
-                      handlePanelClick(e);
                     }}
+                    onClickCapture={(e) => {
+                      if (!learnMode) return;
+                      const targetEl = (e.target as HTMLElement).closest('[data-midi-target]');
+                      if (targetEl) {
+                        const tParam = targetEl.getAttribute('data-midi-target') as MidiTargetParam;
+                        if (tParam) {
+                          setArmedTarget(tParam);
+                          e.stopPropagation();
+                          e.preventDefault();
+                        }
+                      }
+                    }}
+                    onClick={handlePanelClick}
                     onDoubleClick={handlePanelDoubleClick}
                     onMouseOver={(e) => {
                       if (focusSection !== 'palco') return;
@@ -2059,7 +2341,15 @@ export default function App() {
         onChangeMidiConfig={setMidiConfig}
         midiLearnTargetId={midiLearnTargetId}
         onStartMidiLearn={setMidiLearnTargetId}
+        onEnterPanelMidiLearn={() => {
+          setMidiLearnTargetId(null);
+          setMenuOpen(false);
+          setLearnMode(true);
+          setArmedTarget(null);
+        }}
         lastMidiMonitor={lastMidiMonitor}
+        sf2StatusNotice={sf2StatusNotice}
+        organEnabled={organ.enabled}
         restoreArchive={restoreArchive}
         programs={programs}
         onSetPrograms={setPrograms}

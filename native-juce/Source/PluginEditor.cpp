@@ -50,15 +50,33 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
     setResizable(true, true);
     setResizeLimits(960, 520, 2560, 1440);
     setSize(1440, 820);
+    startTimerHz(30);
 }
 
 NordStage4Editor::~NordStage4Editor() {
+    stopTimer();
     processorRef_.setSf2StatusCallback(nullptr);
     processorRef_.getPluginHostRack().setStateCallback(nullptr);
     webBrowser_.reset();
     const juce::ScopedLock lock(zipLock_);
     webUiZip_.reset();
     zipStream_.reset();
+}
+
+void NordStage4Editor::timerCallback() {
+    if (!webBrowser_) return;
+    int ch = 0;
+    int cc = 0;
+    int value = 0;
+    int sent = 0;
+    while (sent < 16 && processorRef_.popMidiCcEvent(ch, cc, value)) {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty("channel", ch);
+        obj->setProperty("cc", cc);
+        obj->setProperty("value", value);
+        webBrowser_->emitEventIfBrowserIsVisible("midiCc", juce::var(obj));
+        sent++;
+    }
 }
 
 void NordStage4Editor::initWebUiArchive() {

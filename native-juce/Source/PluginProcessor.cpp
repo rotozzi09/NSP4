@@ -257,10 +257,39 @@ void NordStage4Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         midiMessages.addEvent(juce::MidiMessage::controllerEvent(1, 64, sustainState ? 127 : 0), 0);
     }
 
+    // Forward incoming physical MIDI CC messages to lock-free ring buffer for WebView MIDI Learn
+    for (const auto metadata : midiMessages) {
+        const auto msg = metadata.getMessage();
+        if (msg.isController()) {
+            const size_t w = midiCcWrite_.load(std::memory_order_relaxed);
+            const size_t r = midiCcRead_.load(std::memory_order_acquire);
+            if (w - r < kMidiCcRingSize) {
+                const uint32_t packed =
+                    (static_cast<uint32_t>(msg.getChannel() & 0x1f) << 16) |
+                    (static_cast<uint32_t>(msg.getControllerNumber() & 0x7f) << 8) |
+                    static_cast<uint32_t>(msg.getControllerValue() & 0x7f);
+                midiCcRing_[w % kMidiCcRingSize].store(packed, std::memory_order_relaxed);
+                midiCcWrite_.store(w + 1, std::memory_order_release);
+            }
+        }
+    }
+
     keyboardState_.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     const auto snapshot = readParamsSnapshot();
     dspEngine_.process(buffer, midiMessages, snapshot);
     pluginHostRack_.process(buffer, midiMessages);
+}
+
+bool NordStage4Processor::popMidiCcEvent(int& channel, int& cc, int& value) {
+    const size_t r = midiCcRead_.load(std::memory_order_relaxed);
+    const size_t w = midiCcWrite_.load(std::memory_order_acquire);
+    if (r == w) return false;
+    const uint32_t packed = midiCcRing_[r % kMidiCcRingSize].load(std::memory_order_relaxed);
+    midiCcRead_.store(r + 1, std::memory_order_release);
+    channel = static_cast<int>((packed >> 16) & 0x1f);
+    cc = static_cast<int>((packed >> 8) & 0x7f);
+    value = static_cast<int>(packed & 0x7f);
+    return true;
 }
 
 juce::AudioProcessorEditor* NordStage4Processor::createEditor() {
@@ -416,7 +445,11 @@ void NordStage4Processor::setSf2StatusCallback(Sf2StatusCallback cb) {
     sf2StatusCallback_ = std::move(cb);
 }
 
-void NordStage4Processor::emitSf2Status(const std::string& sourceId, const char* status) {
+void NordStage4Processor::emitSf2Status(const std::string& sourceId,
+                                        const char* status,
+                                        const char* reason,
+                                        size_t presetsCount,
+                                        size_t zonesCount) {
     Sf2StatusCallback cb;
     {
         const juce::ScopedLock lock(sf2StatusLock_);
@@ -426,6 +459,12 @@ void NordStage4Processor::emitSf2Status(const std::string& sourceId, const char*
     auto* obj = new juce::DynamicObject();
     obj->setProperty("sourceId", juce::String(sourceId));
     obj->setProperty("status", juce::String(status));
+    if (reason != nullptr && reason[0] != '\0')
+        obj->setProperty("reason", juce::String(reason));
+    if (presetsCount > 0)
+        obj->setProperty("presets", static_cast<int>(presetsCount));
+    if (zonesCount > 0)
+        obj->setProperty("zones", static_cast<int>(zonesCount));
     cb(juce::var(obj));
 }
 
@@ -505,11 +544,15 @@ void NordStage4Processor::sf2UploadBegin(const juce::String& sourceId, int total
         return; // Currently parsing in background worker
 
     juce::MemoryBlock mb;
+    size_t expected = 0;
     if (totalBytes > 0 && static_cast<size_t>(totalBytes) <= 512ULL * 1024ULL * 1024ULL) {
-        mb.ensureSize(static_cast<size_t>(totalBytes));
+        expected = static_cast<size_t>(totalBytes);
+        mb.ensureSize(expected);
         mb.setSize(0);
     }
     sf2PendingUploads_[key] = std::move(mb);
+    sf2ExpectedSizes_[key] = expected;
+    sf2CorruptUploads_.erase(key);
 }
 
 void NordStage4Processor::sf2UploadChunk(const juce::String& sourceId, const juce::String& base64Chunk) {
@@ -517,10 +560,16 @@ void NordStage4Processor::sf2UploadChunk(const juce::String& sourceId, const juc
     if (key.empty() || base64Chunk.isEmpty()) return;
 
     juce::MemoryOutputStream decoded;
-    if (!juce::Base64::convertFromBase64(decoded, base64Chunk))
+    if (!juce::Base64::convertFromBase64(decoded, base64Chunk)) {
+        const juce::ScopedLock lock(sf2RegistryLock_);
+        sf2CorruptUploads_.insert(key);
+        sf2PendingUploads_.erase(key);
         return;
+    }
 
     const juce::ScopedLock lock(sf2RegistryLock_);
+    if (sf2CorruptUploads_.find(key) != sf2CorruptUploads_.end())
+        return;
     auto it = sf2PendingUploads_.find(key);
     if (it != sf2PendingUploads_.end()) {
         it->second.append(decoded.getData(), decoded.getDataSize());
@@ -532,28 +581,52 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
     if (key.empty()) return;
 
     juce::MemoryBlock rawData;
+    const char* failReason = nullptr;
     {
         const juce::ScopedLock lock(sf2RegistryLock_);
         if (sf2Registry_.find(key) != sf2Registry_.end()) {
             touchSf2LruLocked(key);
             sf2PendingUploads_.erase(key);
+            sf2ExpectedSizes_.erase(key);
+            sf2CorruptUploads_.erase(key);
             return;
         }
         if (sf2ParsingIds_.find(key) != sf2ParsingIds_.end()) {
             sf2PendingUploads_.erase(key);
+            sf2ExpectedSizes_.erase(key);
+            sf2CorruptUploads_.erase(key);
             return;
         }
-        auto it = sf2PendingUploads_.find(key);
-        if (it == sf2PendingUploads_.end())
-            return;
-        if (it->second.getSize() < 24) {
-            sf2PendingUploads_.erase(it);
-            emitSf2Status(key, "failed");
-            return;
+        if (sf2CorruptUploads_.erase(key) > 0) {
+            sf2PendingUploads_.erase(key);
+            sf2ExpectedSizes_.erase(key);
+            failReason = "base64";
+        } else {
+            auto it = sf2PendingUploads_.find(key);
+            size_t expected = 0;
+            if (auto expIt = sf2ExpectedSizes_.find(key); expIt != sf2ExpectedSizes_.end()) {
+                expected = expIt->second;
+                sf2ExpectedSizes_.erase(expIt);
+            }
+            if (it == sf2PendingUploads_.end()) {
+                failReason = "missing_upload";
+            } else if (it->second.getSize() < 24) {
+                sf2PendingUploads_.erase(it);
+                failReason = "too_small";
+            } else if (expected > 0 && it->second.getSize() != expected) {
+                sf2PendingUploads_.erase(it);
+                failReason = "truncated";
+            } else {
+                rawData = std::move(it->second);
+                sf2PendingUploads_.erase(it);
+                sf2ParsingIds_.insert(key);
+            }
         }
-        rawData = std::move(it->second);
-        sf2PendingUploads_.erase(it);
-        sf2ParsingIds_.insert(key);
+    }
+
+    if (failReason != nullptr) {
+        emitSf2Status(key, "failed", failReason);
+        return;
     }
 
     auto alive = aliveFlag_;
@@ -581,6 +654,8 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
         auto bank = nord::Sf2Bank::parseFromMemory(key, raw.getData(), raw.getSize());
         if (alive->load()) {
             if (bank) {
+                const size_t presetCount = bank->getPresetCount();
+                const size_t zoneCount = bank->getTotalZoneCount();
                 std::vector<std::string> evicted;
                 {
                     const juce::ScopedLock lock(sf2RegistryLock_);
@@ -590,11 +665,11 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
                     evictSf2LruLocked(evicted);
                 }
 
-                juce::MessageManager::callAsync([this, alive, key, evicted = std::move(evicted)]() {
+                juce::MessageManager::callAsync([this, alive, key, presetCount, zoneCount, evicted = std::move(evicted)]() {
                     if (!alive->load())
                         return;
                     refreshSf2LayerBindings();
-                    emitSf2Status(key, "loaded");
+                    emitSf2Status(key, "loaded", nullptr, presetCount, zoneCount);
                     for (const auto& ev : evicted) {
                         emitSf2Status(ev, "evicted");
                     }
@@ -607,7 +682,7 @@ void NordStage4Processor::sf2UploadCommit(const juce::String& sourceId) {
                 juce::MessageManager::callAsync([this, alive, key]() {
                     if (!alive->load())
                         return;
-                    emitSf2Status(key, "failed");
+                    emitSf2Status(key, "failed", "parse_error");
                 });
             }
         }

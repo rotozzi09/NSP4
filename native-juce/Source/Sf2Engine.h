@@ -64,6 +64,13 @@ public:
     const std::string& getSourceId() const { return sourceId_; }
     const std::vector<int16_t>& getSamples() const { return samples_; }
     const Sf2Preset* findPreset(int bank, int preset) const;
+    size_t getPresetCount() const { return presets_.size(); }
+    size_t getTotalZoneCount() const {
+        size_t total = 0;
+        for (const auto& p : presets_)
+            total += p.zones.size();
+        return total;
+    }
     bool empty() const { return presets_.empty() || samples_.empty(); }
 
 private:

@@ -12,15 +12,17 @@ import {
   TimbreCategory,
 } from '../types/nord';
 import {
+  DEFAULT_NS4_MIDI_MAPPINGS,
   fetchAudioDevices,
   fetchMidiPorts,
-  isTauriRuntime,
   NativeAudioDeviceInfo,
   NativeMidiPortInfo,
 } from '../audio/nativeBridge';
+import { isJuceNativeRuntime } from '../audio/juceBridge';
 import {
   buildRestoreArchiveBlobAsync,
   createEmptyRestoreArchive,
+  ensureUniqueEntryNames,
   getPianoTargetLayerForEntry,
   getTimbreCategoryMeta,
   inferTimbreCategoryFromEntry,
@@ -43,7 +45,10 @@ interface MenuModalProps {
   onChangeMidiConfig: (next: LiveMidiConfig) => void;
   midiLearnTargetId: string | null;
   onStartMidiLearn: (mappingId: string | null) => void;
+  onEnterPanelMidiLearn: () => void;
   lastMidiMonitor: string;
+  sf2StatusNotice?: { kind: 'info' | 'ok' | 'error'; text: string } | null;
+  organEnabled?: boolean;
   restoreArchive: RestoreArchiveData | null;
   programs: NordProgram[];
   onSetPrograms: (programs: NordProgram[]) => void;
@@ -85,7 +90,10 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   onChangeMidiConfig,
   midiLearnTargetId,
   onStartMidiLearn,
+  onEnterPanelMidiLearn,
   lastMidiMonitor,
+  sf2StatusNotice,
+  organEnabled = false,
   restoreArchive,
   programs,
   onSetPrograms,
@@ -176,7 +184,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   if (!open) return null;
 
   const latencyMs = ((audioConfig.bufferSize / audioConfig.sampleRate) * 1000).toFixed(1);
-  const tauriActive = isTauriRuntime();
+  const juceActive = isJuceNativeRuntime();
 
   const handleImportRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -232,11 +240,12 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       }
     }
 
+    const uniqueAdded = ensureUniqueEntryNames(added, baseArchive.entries);
     const updated: RestoreArchiveData = {
       ...baseArchive,
-      entries: [...added, ...baseArchive.entries],
+      entries: [...uniqueAdded, ...baseArchive.entries],
       totalBytes:
-        baseArchive.totalBytes + added.reduce((sum, item) => sum + item.sizeBytes, 0),
+        baseArchive.totalBytes + uniqueAdded.reduce((sum, item) => sum + item.sizeBytes, 0),
     };
     onSetRestoreArchive(updated);
     setFilter(
@@ -363,9 +372,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 CENTRAL DE PALCO · RESTORE, ÁUDIO & MIDI
               </h2>
               <p className="text-[11px] text-[#929aa6]">
-                {tauriActive
-                  ? 'Motor Nativo Ativo (nd-matrix-1 · cpal / midir)'
-                  : 'Arquitetura Nativa Mac (CoreAudio) & Windows (ASIO/WASAPI) · Prévia Web'}
+                {juceActive
+                  ? 'Motor Nativo JUCE Ativo · PCM real para .sf2'
+                  : 'Prévia Web Audio · PCM real para .sf2 (CoreAudio/ASIO no build nativo JUCE)'}
               </p>
             </div>
           </div>
@@ -414,6 +423,19 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4">
+          {sf2StatusNotice && (
+            <div
+              className={`mb-2.5 rounded border px-3 py-2 text-xs ${
+                sf2StatusNotice.kind === 'error'
+                  ? 'border-[#7f1d1d] bg-[#2f1215] text-[#fecaca]'
+                  : sf2StatusNotice.kind === 'ok'
+                  ? 'border-[#166534] bg-[#0f2419] text-[#bbf7d0]'
+                  : 'border-[#334155] bg-[#1e2633] text-[#cde2ff]'
+              }`}
+            >
+              {sf2StatusNotice.text}
+            </div>
+          )}
           {statusMsg && (
             <div className="mb-3 flex items-center justify-between rounded border border-[#334155] bg-[#1e2633] px-3 py-2 text-xs text-[#cde2ff]">
               <span>{statusMsg}</span>
@@ -676,7 +698,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   <div className="p-6 text-center text-xs text-[#798290]">
                     {restoreArchive
                       ? 'Nenhum item encontrado com esse filtro.'
-                      : 'Suporte a leitura/escrita .ns4b (PKZIP ZIP_STORED + CBIN), leitura nativa .npno/.nsmp4/.sfz (nd-matrix-1) e SoundFonts .sf2/.sf3.'}
+                      : 'Leitura/escrita .ns4b e reprodução PCM real para SoundFonts .sf2. Formatos .npno/.nsmp4/.nsmp3/.sf3/.sfz ainda não possuem decoder PCM.'}
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs">
@@ -780,10 +802,13 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                     type="button"
                                     onClick={() => {
                                       onApplyRestoreEntry(entry, undefined, pianoTarget);
+                                      const organHint = organEnabled
+                                        ? ' (Aviso: O R está ligado em layer — desligue ON do Organ para ouvir só este timbre.)'
+                                        : '';
                                       setStatusMsg(
                                         entry.format === 'sf2'
-                                          ? `Timbre "${entry.name}" enviado para P ${pianoTarget} (carregando PCM real...).`
-                                          : `Timbre "${entry.name}" carregado em P ${pianoTarget} (formato .${entry.format} é proprietário sem decoder PCM — usa motor interno; use .sf2 para samples reais).`
+                                          ? `Timbre "${entry.name}" enviado para P ${pianoTarget} (carregando PCM real...).${organHint}`
+                                          : `Timbre "${entry.name}" carregado em P ${pianoTarget} (formato .${entry.format} sem decoder PCM — usa motor interno; use .sf2 para samples reais).${organHint}`
                                       );
                                     }}
                                     className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"
@@ -803,8 +828,13 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                           onClick={() => {
                                             setTargetSynthCh(ch);
                                             onApplyRestoreEntry(entry, ch);
+                                            const organHint = organEnabled
+                                              ? ' (Aviso: O R está ligado em layer — desligue ON do Organ para ouvir só este timbre.)'
+                                              : '';
                                             setStatusMsg(
-                                              `Timbre "${entry.name}" adicionado e carregado em S ${ch}.`
+                                              entry.format === 'sf2'
+                                                ? `Timbre "${entry.name}" carregado em S ${ch} (carregando PCM real...).${organHint}`
+                                                : `Timbre "${entry.name}" carregado em S ${ch} (formato .${entry.format} sem decoder PCM — usa motor interno).${organHint}`
                                             );
                                           }}
                                           className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
@@ -1017,6 +1047,37 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           {/* TAB 3: MIDI & CONTROLLERS */}
           {tab === 'midi' && (
             <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#78490a] bg-[#241a0d] px-3 py-2.5">
+                <div className="text-xs text-[#fde68a]">
+                  <strong>Mapeamento rápido:</strong> clique em <strong>Mapear no Painel</strong>, clique em qualquer botão/knob/fader/drawbar do teclado e mexa no seu controlador MIDI. O CC é gravado automaticamente.
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onEnterPanelMidiLearn}
+                    className="rounded border border-[#f59e0b] bg-[#d97706] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#b45309]"
+                  >
+                    Mapear no Painel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeMidiConfig({ ...midiConfig, ccMappings: DEFAULT_NS4_MIDI_MAPPINGS })
+                    }
+                    className="rounded border border-[#3d4554] bg-[#222732] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] hover:bg-[#2f3645]"
+                  >
+                    Padrões
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeMidiConfig({ ...midiConfig, ccMappings: [] })}
+                    className="rounded border border-[#5f1d22] bg-[#361418] px-2.5 py-1.5 text-[11px] font-semibold text-[#fca5a5] hover:bg-[#4d1a20]"
+                  >
+                    Limpar Tudo
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 rounded border border-[#2d323d] bg-[#1b1e25] p-3 md:grid-cols-4">
                 <label className="flex flex-col gap-1 text-xs md:col-span-2">
                   <div className="flex items-center justify-between">
@@ -1151,17 +1212,32 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                             />
                           </td>
                           <td className="px-3 py-1.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => onStartMidiLearn(learning ? null : m.id)}
-                              className={`rounded px-2.5 py-0.5 text-[11px] font-semibold ${
-                                learning
-                                  ? 'animate-pulse border border-[#f87171] bg-[#b1121a] text-white'
-                                  : 'border border-[#3d4554] bg-[#252a34] text-[#dce2ec] hover:bg-[#313846]'
-                              }`}
-                            >
-                              {learning ? 'Mova um controle MIDI...' : 'MIDI Learn'}
-                            </button>
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onStartMidiLearn(learning ? null : m.id)}
+                                className={`rounded px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  learning
+                                    ? 'animate-pulse border border-[#f87171] bg-[#b1121a] text-white'
+                                    : 'border border-[#3d4554] bg-[#252a34] text-[#dce2ec] hover:bg-[#313846]'
+                                }`}
+                              >
+                                {learning ? 'Mova um controle MIDI...' : 'Aprender CC'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onChangeMidiConfig({
+                                    ...midiConfig,
+                                    ccMappings: midiConfig.ccMappings.filter((item) => item.id !== m.id),
+                                  })
+                                }
+                                className="rounded border border-[#522428] bg-[#2e1619] px-2 py-0.5 text-[11px] text-[#f49a9f] hover:bg-[#472025]"
+                                title="Remover mapeamento"
+                              >
+                                ×
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );

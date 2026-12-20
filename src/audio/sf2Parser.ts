@@ -270,11 +270,24 @@ export async function extractSf2InfoFromFile(file: File): Promise<{
           sub += 8 + subSize + (subSize & 1);
         }
       } else if (listType === 'sdta') {
-        const sdtaHead = await readSlice(payloadStart + 4, 16);
-        if (sdtaHead.length >= 12 && readFourCC(sdtaHead, 0) === 'smpl') {
-          if (readFourCC(sdtaHead, 8) === 'OggS') {
-            isCompressedSf3 = true;
+        let sub = payloadStart + 4;
+        let subGuard = 0;
+        while (sub + 8 <= payloadEnd && subGuard < 16) {
+          subGuard++;
+          const sh = await readSlice(sub, 16);
+          if (sh.length < 8) break;
+          const shView = new DataView(sh.buffer, sh.byteOffset, sh.byteLength);
+          const subId = readFourCC(sh, 0);
+          const subSize = shView.getUint32(4, true);
+          if (subId === 'smpl') {
+            if (sh.length >= 12 && readFourCC(sh, 8) === 'OggS') {
+              isCompressedSf3 = true;
+            }
+            break;
           }
+          const subPad = subSize + (subSize & 1);
+          if (subPad <= 0) break;
+          sub += 8 + subPad;
         }
       } else if (listType === 'pdta') {
         let sub = payloadStart + 4;
@@ -543,7 +556,7 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
           0,
           Math.min(1440, getI(GEN_INITIAL_ATTENUATION, 0) + getPAdd(GEN_INITIAL_ATTENUATION))
         );
-        const attenuationGain = Math.pow(10, -attenuationCb / 500);
+        const attenuationGain = Math.pow(10, -attenuationCb / 200);
         const panRaw = Math.max(-500, Math.min(500, getI(GEN_PAN, 0) + getPAdd(GEN_PAN)));
         const pan = panRaw / 500;
 
@@ -558,7 +571,7 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
           0,
           Math.min(1000, getI(GEN_SUSTAIN_VOL_ENV, 0) + getPAdd(GEN_SUSTAIN_VOL_ENV))
         );
-        const sustainLevel = sustainCb >= 980 ? 0.001 : Math.pow(10, -sustainCb / 500);
+        const sustainLevel = sustainCb >= 980 ? 0.001 : Math.pow(10, -sustainCb / 200);
         const releaseSec = timecentToSec(getI(GEN_RELEASE_VOL_ENV, -12000) + getPAdd(GEN_RELEASE_VOL_ENV), 0.02);
 
         const sampleModes = (iz.gens[GEN_SAMPLE_MODES] ?? 0) & 0x3;

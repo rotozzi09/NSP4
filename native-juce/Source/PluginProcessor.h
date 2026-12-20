@@ -59,6 +59,9 @@ public:
     void sf2UploadChunk(const juce::String& sourceId, const juce::String& base64Chunk);
     void sf2UploadCommit(const juce::String& sourceId);
 
+    // Lock-free MIDI CC queue so physical controller CCs reach WebView MIDI Learn
+    bool popMidiCcEvent(int& channel, int& cc, int& value);
+
 private:
     struct DesiredSf2Assignment {
         std::string sourceId;
@@ -100,7 +103,11 @@ private:
         std::shared_ptr<std::atomic<bool>> done;
     };
     static constexpr size_t kMaxCachedSf2Banks = 6;
-    void emitSf2Status(const std::string& sourceId, const char* status);
+    void emitSf2Status(const std::string& sourceId,
+                       const char* status,
+                       const char* reason = nullptr,
+                       size_t presetsCount = 0,
+                       size_t zonesCount = 0);
     void touchSf2LruLocked(const std::string& key);
     void evictSf2LruLocked(std::vector<std::string>& evictedOut);
 
@@ -109,12 +116,19 @@ private:
     std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
     juce::CriticalSection sf2RegistryLock_;
     std::unordered_map<std::string, juce::MemoryBlock> sf2PendingUploads_;
+    std::unordered_map<std::string, size_t> sf2ExpectedSizes_;
+    std::unordered_set<std::string> sf2CorruptUploads_;
     std::unordered_set<std::string> sf2ParsingIds_;
     std::unordered_map<std::string, std::shared_ptr<const nord::Sf2Bank>> sf2Registry_;
     std::vector<std::string> sf2LruOrder_;
     std::array<DesiredSf2Assignment, 6> desiredSf2Slots_ {};
     juce::CriticalSection sf2WorkerLock_;
     std::vector<Sf2WorkerTask> sf2WorkerThreads_;
+
+    static constexpr size_t kMidiCcRingSize = 64;
+    std::array<std::atomic<uint32_t>, kMidiCcRingSize> midiCcRing_ {};
+    std::atomic<size_t> midiCcWrite_ { 0 };
+    std::atomic<size_t> midiCcRead_ { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NordStage4Processor)
 };

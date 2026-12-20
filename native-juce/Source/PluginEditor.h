@@ -8,7 +8,7 @@
 #include <string>
 #include <unordered_map>
 
-class NordStage4Editor : public juce::AudioProcessorEditor {
+class NordStage4Editor : public juce::AudioProcessorEditor, private juce::Timer {
 public:
     explicit NordStage4Editor(NordStage4Processor&);
     ~NordStage4Editor() override;
@@ -17,6 +17,7 @@ public:
     void resized() override;
 
 private:
+    void timerCallback() override;
     juce::WebBrowserComponent::Options createWebBrowserOptions();
     std::optional<juce::WebBrowserComponent::Resource> getResource(const juce::String& url);
     static juce::String getMimeTypeForPath(const juce::String& path);

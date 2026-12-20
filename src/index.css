@@ -2888,3 +2888,140 @@ body,
   background: #0c4a6e;
   color: #e0f2fe;
 }
+
+/* ==========================================================================
+   Click-to-Learn MIDI Mapping Mode
+   ========================================================================== */
+.tb-btn.midi-learn-active {
+  background: #d97706;
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.7), 0 0 10px rgba(245, 158, 11, 0.45);
+}
+
+.tb-btn.midi-learn-active:hover {
+  background: #b45309;
+  color: #fff;
+}
+
+@keyframes midi-armed-pulse {
+  0%, 100% {
+    outline-color: #38bdf8;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.85), 0 0 14px rgba(56, 189, 248, 0.65);
+  }
+  50% {
+    outline-color: #fbbf24;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.9), 0 0 18px rgba(251, 191, 36, 0.7);
+  }
+}
+
+.panel-bays[data-midi-learn="true"] {
+  cursor: crosshair;
+}
+
+.panel-bays[data-midi-learn="true"] [data-midi-target] {
+  outline: 1.5px dashed rgba(251, 191, 36, 0.78);
+  outline-offset: 2px;
+  border-radius: 4px;
+  cursor: pointer !important;
+  transition: outline-color 0.12s, box-shadow 0.12s, background-color 0.12s;
+}
+
+.panel-bays[data-midi-learn="true"] [data-midi-target]:hover {
+  outline: 2px solid #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.55);
+}
+
+.panel-bays[data-midi-learn="true"] [data-midi-target][data-midi-mapped="true"] {
+  outline: 1.5px solid rgba(52, 211, 153, 0.92);
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.35);
+}
+
+.panel-bays[data-midi-learn="true"] [data-midi-target][data-midi-armed="true"] {
+  outline: 2.5px solid #38bdf8;
+  outline-offset: 3px;
+  z-index: 40;
+  animation: midi-armed-pulse 0.85s ease-in-out infinite;
+}
+
+.midi-learn-banner {
+  position: fixed;
+  top: 50px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(94vw, 720px);
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid #f59e0b;
+  background: rgba(17, 19, 24, 0.96);
+  color: #f8fafc;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.midi-learn-banner.saved {
+  border-color: #10b981;
+}
+
+.midi-learn-banner .ml-badge {
+  border-radius: 4px;
+  background: #d97706;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.midi-learn-banner.saved .ml-badge {
+  background: #059669;
+}
+
+.midi-learn-banner .ml-msg {
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.midi-learn-banner .ml-msg strong {
+  color: #fde68a;
+}
+
+.midi-learn-banner.saved .ml-msg strong {
+  color: #6ee7b7;
+}
+
+.midi-learn-banner .ml-btn {
+  border-radius: 4px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.midi-learn-banner .ml-btn:hover {
+  background: #334155;
+  color: #fff;
+}
+
+.midi-learn-banner .ml-btn.danger {
+  border-color: #7f1d1d;
+  background: #450a0a;
+  color: #fecaca;
+}
+
+.midi-learn-banner .ml-btn.danger:hover {
+  background: #7f1d1d;
+}
+

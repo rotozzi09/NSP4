@@ -261,6 +261,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
           <PillBtn
             onClick={() => onChange({ enabled: !synth.enabled })}
             title="Synth Section On/Off"
+            midiTarget="synthEnabled"
           />
           <span
             className="lbl lbl-dark lbl-xs"
@@ -618,6 +619,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   onClick={() => onChange({ samplesMode: !samplesMode })}
                   title="Toggle Samples / Analog Synth Engine"
+                  midiTarget="synthMode"
                 />
                 <div className="ns-row">
                   <Led sm />
@@ -635,7 +637,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                     KEEP EDITS▽
                   </span>
                 </div>
-                <PillBtn vert redFrame onClick={() => stepWave(1)} title="Cycle Waveform" />
+                <PillBtn vert redFrame onClick={() => stepWave(1)} title="Cycle Waveform" midiTarget="synthWave" />
                 <span
                   className="lbl lbl-xs"
                   style={{ textAlign: 'center', cursor: 'pointer' }}
@@ -668,6 +670,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   morphLed
                   onChange={handleArpRateKnob}
+                  midiTarget="synthArpRate"
                   title={
                     arpMstClk
                       ? `Arp Rate (Master Clock): ${synth.arpRate} (${(rateKnobVal * 10).toFixed(1)}/10)`
@@ -707,6 +710,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       onChange({ arpMode: ARP_MODES[(idx + 1) % ARP_MODES.length] });
                     }}
                     title={`Arp Mode: ${synth.arpMode}`}
+                    midiTarget="synthArpPattern"
                   />
                   <span className="lbl lbl-xs">PATTERN ▽</span>
                 </div>
@@ -718,6 +722,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   morphLed
                   onChange={handleRangeKnob}
+                  midiTarget="synthArpRange"
                   title={`Arp Range: ${synth.arpOctaves} Oitava(s)`}
                 />
                 <div className="ns-col" style={{ gap: '3px' }}>
@@ -757,6 +762,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                         onChange({ voiceMode: VOICE_MODES[(idx + 1) % VOICE_MODES.length] });
                       }}
                       title={`Voice Mode: ${voiceMode.toUpperCase()}`}
+                      midiTarget="synthVoiceMode"
                     />
                     <div className="ns-row">
                       <Led sm />
@@ -772,6 +778,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                     size="sm"
                     morphLed
                     onChange={(val) => onChange({ glide: val })}
+                    midiTarget="synthGlide"
                   />
                 </GroupBox>
 
@@ -824,6 +831,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                         onChange({ vibratoMode: VIB_MODES[(idx + 1) % VIB_MODES.length] });
                       }}
                       title={`Vibrato: ${vibratoMode.toUpperCase()}`}
+                      midiTarget="synthVibratoMode"
                     />
                   </div>
                   <div className="ns-col" style={{ gap: '3px' }}>
@@ -838,6 +846,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                         onChange({ vibratoMode: vibratoMode === 'off' ? 'on' : 'off' })
                       }
                       title="Toggle Synth Vibrato On/Off"
+                      midiTarget="synthVibratoOn"
                     />
                   </div>
                 </GroupBox>
@@ -870,6 +879,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       });
                     }}
                     title={`LFO Wave: ${lfoWave.toUpperCase()}`}
+                    midiTarget="synthLfoWave"
                   />
                   <div className="ns-row">
                     <Led sm />
@@ -885,6 +895,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ lfoAmount: val })}
+                  midiTarget="synthLfoAmount"
                 />
               </div>
               <div className="ns-row ns-between ns-w-full">
@@ -895,6 +906,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ lfoRate: val })}
+                  midiTarget="synthLfoRate"
                   extraBottom={
                     <span className="lbl-pill-red ns-mt-2">
                       <Led sm />
@@ -937,6 +949,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       onChange({ lfoDest: LFO_DESTS[(idx + 1) % LFO_DESTS.length] });
                     }}
                     title={`LFO Dest: ${lfoDest.toUpperCase()}`}
+                    midiTarget="synthLfoDest"
                   />
                 </div>
               </div>
@@ -973,6 +986,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                     redFrame
                     onClick={() => onChange({ oscEnvToPitch: !oscEnvToPitch })}
                     title="Toggle Pitch Envelope Sweep"
+                    midiTarget="synthOscEnvToPitch"
                   />
                   <div className="ns-row">
                     <Led sm />
@@ -991,6 +1005,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   darkInlay
                   morphLed
                   onChange={(val) => onChange({ detune: Number((val * 10).toFixed(1)) })}
+                  midiTarget="synthDetune"
                 />
                 <Knob
                   label="ENV AMT"
@@ -1000,6 +1015,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   morphLed
                   onChange={(val) => onChange({ attack: val })}
                   title="Osc / Amp Attack"
+                  midiTarget="synthAttack"
                 />
               </div>
             </div>
@@ -1023,6 +1039,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       onChange({ filterType: FILTER_TYPES[(idx + 1) % FILTER_TYPES.length] });
                     }}
                     title={`Filter Type: ${filterType.toUpperCase()}`}
+                    midiTarget="synthFilterType"
                   />
                   <div className="ns-row">
                     <Led sm />
@@ -1043,6 +1060,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                     redFrame
                     onClick={() => onChange({ filterEnvEnabled: !filterEnvEnabled })}
                     title="Toggle Filter Envelope"
+                    midiTarget="synthFilterEnvOn"
                   />
                   <div className="ns-row">
                     <Led sm />
@@ -1058,6 +1076,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ filterEnv: val })}
+                  midiTarget="synthFilterEnvAmt"
                 />
               </div>
               <div className="ns-row ns-between ns-w-full">
@@ -1069,6 +1088,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   darkInlay
                   morphLed
                   onChange={(val) => onChange({ cutoff: val })}
+                  midiTarget="synthCutoff"
                 />
                 <Knob
                   label="RES/FREQ HP"
@@ -1078,6 +1098,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   darkInlay
                   morphLed
                   onChange={(val) => onChange({ resonance: val })}
+                  midiTarget="synthResonance"
                 />
                 <div className="ns-col" style={{ gap: '2px' }}>
                   <div className="ns-row">
@@ -1092,6 +1113,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                     vert
                     onClick={() => onChange({ filterEnabled: !filterEnabled })}
                     title="Filter Bypass On/Off"
+                    midiTarget="synthFilterOn"
                   />
                 </div>
               </div>
@@ -1115,6 +1137,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                   redFrame
                   onClick={() => onChange({ release: synth.release > 0.5 ? 0.25 : 0.72 })}
                   title="Toggle Long Release Envelope"
+                  midiTarget="synthRelease"
                 />
                 <span className="lbl lbl-dark" style={{ fontSize: '5.5px' }}>
                   VELOCITY▽
@@ -1160,6 +1183,7 @@ export const BaySynth: React.FC<BaySynthProps> = ({
                       unison: synth.unison < 0.25 ? 0.45 : synth.unison < 0.6 ? 0.85 : 0.1,
                     })
                   }
+                  midiTarget="synthUnison"
                 />
               </GroupBox>
             </div>

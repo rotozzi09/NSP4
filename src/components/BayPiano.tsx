@@ -63,7 +63,11 @@ export const BayPiano: React.FC<BayPianoProps> = ({
   );
 
   const selectCategory = (cat: PianoCategory) => {
-    const inCat = importedPianos.filter((m) => m.category === cat);
+    const inLayerCat = importedPianos.filter(
+      (m) => m.category === cat && (m.pianoLayer ?? 'A') === activeLayer
+    );
+    const inCat =
+      inLayerCat.length > 0 ? inLayerCat : importedPianos.filter((m) => m.category === cat);
     if (inCat.length > 0) {
       const layerEnable = activeLayer === 'A' ? { layerA: true } : { layerB: true };
       onChange({ category: cat, modelName: inCat[0].name, enabled: true, ...layerEnable });

@@ -84,6 +84,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
           <PillBtn
             onClick={() => onChange({ enabled: !effects.enabled })}
             title="Layer Effects Global On/Off"
+            midiTarget="fxEnabled"
           />
         </div>
       </div>
@@ -98,7 +99,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
               <span className="lbl lbl-xs">A</span>
               <span className="lbl lbl-xs">B</span>
             </div>
-            <PillBtn size="sm" onClick={() => onSelectFxFocus('organ')} />
+            <PillBtn size="sm" onClick={() => onSelectFxFocus('organ')} midiTarget="fxFocusOrgan" />
             <span className="lbl" style={{ fontSize: '6px' }}>
               ALL FX OFF
             </span>
@@ -114,7 +115,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
               <span className="lbl lbl-xs">A</span>
               <span className="lbl lbl-xs">B</span>
             </div>
-            <PillBtn size="sm" onClick={() => onSelectFxFocus('piano')} />
+            <PillBtn size="sm" onClick={() => onSelectFxFocus('piano')} midiTarget="fxFocusPiano" />
             <span className="lbl lbl-xs">GROUP ▽</span>
           </div>
 
@@ -130,7 +131,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
               <span className="lbl lbl-xs">B</span>
               <span className="lbl lbl-xs">C</span>
             </div>
-            <PillBtn size="sm" onClick={() => onSelectFxFocus('synth')} />
+            <PillBtn size="sm" onClick={() => onSelectFxFocus('synth')} midiTarget="fxFocusSynth" />
             <span className="lbl lbl-xs">GROUP ▽</span>
           </div>
 
@@ -163,6 +164,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 size="sm"
                 morphLed
                 onChange={(val) => onChange({ mod1: { ...effects.mod1, rate: val } })}
+                midiTarget="fxMod1Rate"
                 extraBottom={
                   <span
                     className="lbl-pill-red ns-mt-2"
@@ -185,6 +187,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 size="sm"
                 morphLed
                 onChange={(val) => onChange({ mod1: { ...effects.mod1, amount: val } })}
+                midiTarget="fxMod1Amount"
               />
               <div className="ns-col" style={{ gap: '2px', flexShrink: 0 }}>
                 <TriMatrix
@@ -215,6 +218,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                       },
                     })
                   }
+                  midiTarget="fxMod1Type"
                 />
                 <div
                   className="ns-row"
@@ -242,6 +246,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   onClick={() =>
                     onChange({ mod1: { ...effects.mod1, enabled: !effects.mod1.enabled } })
                   }
+                  midiTarget="fxMod1On"
                 />
               </div>
             </GroupBox>
@@ -259,6 +264,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 size="sm"
                 morphLed
                 onChange={(val) => onChange({ mod2: { ...effects.mod2, rate: val } })}
+                midiTarget="fxMod2Rate"
               />
               <Knob
                 label="AMOUNT"
@@ -267,6 +273,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 size="sm"
                 morphLed
                 onChange={(val) => onChange({ mod2: { ...effects.mod2, amount: val } })}
+                midiTarget="fxMod2Amount"
               />
               <div className="ns-col" style={{ gap: '2px', flexShrink: 0 }}>
                 <TriMatrix
@@ -287,6 +294,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                       },
                     })
                   }
+                  midiTarget="fxMod2Type"
                 />
                 <div
                   className="ns-row"
@@ -314,6 +322,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   onClick={() =>
                     onChange({ mod2: { ...effects.mod2, enabled: !effects.mod2.enabled } })
                   }
+                  midiTarget="fxMod2On"
                 />
               </div>
             </GroupBox>
@@ -337,6 +346,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     size="sm"
                     morphLed
                     onChange={(val) => onChange({ amp: { ...effects.amp, drive: val } })}
+                    midiTarget="fxAmpDrive"
                   />
                 </div>
                   <Knob
@@ -346,6 +356,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     value={effects.amp.midFreq}
                     size="md"
                     onChange={(val) => onChange({ amp: { ...effects.amp, midFreq: val } })}
+                    midiTarget="fxAmpMidFreq"
                     title={
                       isFilterMode
                         ? 'Filter Cutoff Frequency (200Hz - 8kHz)'
@@ -381,6 +392,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                         },
                       })
                     }
+                    midiTarget="fxAmpModel"
                   />
                   <div
                     className="ns-row"
@@ -406,6 +418,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   value={effects.amp.bass}
                   size="sm"
                   onChange={(val) => onChange({ amp: { ...effects.amp, bass: val } })}
+                  midiTarget="fxAmpBass"
                 />
                 <Knob
                   label="MID"
@@ -414,6 +427,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   value={effects.amp.mid}
                   size="sm"
                   onChange={(val) => onChange({ amp: { ...effects.amp, mid: val } })}
+                  midiTarget="fxAmpMid"
                   title={
                     isFilterMode
                       ? 'Filter Resonance (LP/HP mode)'
@@ -426,6 +440,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   value={effects.amp.treble}
                   size="sm"
                   onChange={(val) => onChange({ amp: { ...effects.amp, treble: val } })}
+                  midiTarget="fxAmpTreble"
                 />
                 <div className="ns-col" style={{ gap: '3px' }}>
                   <div className="ns-row">
@@ -438,6 +453,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     onClick={() =>
                       onChange({ amp: { ...effects.amp, enabled: !effects.amp.enabled } })
                     }
+                    midiTarget="fxAmpOn"
                   />
                 </div>
               </div>
@@ -460,6 +476,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ delay: { ...effects.delay, tempo: val } })}
+                  midiTarget="fxDelayTempo"
                   extraBottom={
                     <span
                       className="lbl-pill-red ns-mt-2"
@@ -608,6 +625,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ delay: { ...effects.delay, feedback: val } })}
+                  midiTarget="fxDelayFeedback"
                 />
               </div>
 
@@ -623,6 +641,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     size="sm"
                     onClick={handleDelayTap}
                     title="Tap Delay Tempo"
+                    midiTarget="fxDelayTap"
                   />
                   <div
                     className="ns-row"
@@ -648,6 +667,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   size="sm"
                   morphLed
                   onChange={(val) => onChange({ delay: { ...effects.delay, dryWet: val } })}
+                  midiTarget="delayWet"
                 />
                 <div className="ns-col" style={{ gap: '3px' }}>
                   <span className="lbl lbl-xs">FILTER</span>
@@ -713,6 +733,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     onClick={() =>
                       onChange({ delay: { ...effects.delay, enabled: !effects.delay.enabled } })
                     }
+                    midiTarget="fxDelayOn"
                   />
                   <span className="lbl-pill-red">
                     <Led sm />
@@ -741,6 +762,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                   value={effects.comp.amount}
                   size="sm"
                   onChange={(val) => onChange({ comp: { ...effects.comp, amount: val } })}
+                  midiTarget="fxCompAmount"
                 />
                 <div
                   className="ns-row"
@@ -770,6 +792,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                       onClick={() =>
                         onChange({ comp: { ...effects.comp, enabled: !effects.comp.enabled } })
                       }
+                      midiTarget="fxCompOn"
                     />
                     <span className="lbl-pill-red">
                       <Led sm />
@@ -855,6 +878,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     onChange={(val) =>
                       onChange({ reverb: { ...effects.reverb, dryWet: val } })
                     }
+                    midiTarget="reverbWet"
                   />
                   <div className="ns-row" style={{ gap: '3px' }}>
                     <div className="ns-col" style={{ gap: '1px' }}>
@@ -870,6 +894,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                             reverb: { ...effects.reverb, enabled: !effects.reverb.enabled },
                           })
                         }
+                        midiTarget="fxReverbOn"
                       />
                       <span className="lbl-pill-red">
                         <Led sm />

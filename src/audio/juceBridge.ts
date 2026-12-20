@@ -116,6 +116,7 @@ export const juceAudioBridge = {
 
 const MAX_NATIVE_CACHED_SF2 = 6;
 const uploadedSf2Lru: string[] = [];
+const pendingNativeIds = new Set<string>();
 const failedSf2Ids = new Set<string>();
 const inFlightSf2Uploads = new Map<string, Promise<void>>();
 let uploadQueueChain: Promise<void> = Promise.resolve();
@@ -146,26 +147,33 @@ function uint8ToBase64(bytes: Uint8Array): string {
 export interface NativeSf2StatusPayload {
   sourceId: string;
   status: 'loaded' | 'failed' | 'evicted' | 'missing';
+  reason?: string;
+  presets?: number;
+  zones?: number;
 }
 
 export const juceSf2Bridge = {
   isUploaded: (sourceId: string): boolean => uploadedSf2Lru.includes(sourceId),
+  isPending: (sourceId: string): boolean => pendingNativeIds.has(sourceId),
   isFailed: (sourceId: string): boolean => failedSf2Ids.has(sourceId),
 
   handleNativeStatus: (payload: NativeSf2StatusPayload): 'retry' | 'none' => {
     const { sourceId, status } = payload || {};
     if (!sourceId) return 'none';
     if (status === 'loaded') {
+      pendingNativeIds.delete(sourceId);
       failedSf2Ids.delete(sourceId);
       touchNativeUploaded(sourceId);
       return 'none';
     }
     if (status === 'failed') {
+      pendingNativeIds.delete(sourceId);
       removeFromLru(sourceId);
       failedSf2Ids.add(sourceId);
       return 'none';
     }
     if (status === 'evicted' || status === 'missing') {
+      pendingNativeIds.delete(sourceId);
       removeFromLru(sourceId);
       return status === 'missing' && !failedSf2Ids.has(sourceId) && !inFlightSf2Uploads.has(sourceId)
         ? 'retry'
@@ -182,6 +190,9 @@ export const juceSf2Bridge = {
       touchNativeUploaded(sourceId);
       return Promise.resolve();
     }
+    if (pendingNativeIds.has(sourceId)) {
+      return Promise.resolve();
+    }
     const existing = inFlightSf2Uploads.get(sourceId);
     if (existing) {
       return existing;
@@ -190,27 +201,38 @@ export const juceSf2Bridge = {
     const promise = uploadQueueChain
       .catch(() => {})
       .then(async () => {
-        if (uploadedSf2Lru.includes(sourceId) || failedSf2Ids.has(sourceId)) {
+        if (
+          uploadedSf2Lru.includes(sourceId) ||
+          failedSf2Ids.has(sourceId) ||
+          pendingNativeIds.has(sourceId)
+        ) {
           return;
         }
         try {
+          pendingNativeIds.add(sourceId);
           emitJuceEvent('sf2UploadBegin', {
             sourceId,
             totalBytes: bytes.length,
           });
 
-          const rawChunkSize = 256 * 1024;
+          // 64 KB raw (~85 KB base64) avoids WebView2 / WKWebView JSON IPC message drops
+          const rawChunkSize = 64 * 1024;
           for (let offset = 0; offset < bytes.length; offset += rawChunkSize) {
             const end = Math.min(offset + rawChunkSize, bytes.length);
             const b64 = uint8ToBase64(bytes.subarray(offset, end));
-            emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
+            const ok = emitJuceEvent('sf2UploadChunk', { sourceId, b64 });
+            if (!ok) {
+              pendingNativeIds.delete(sourceId);
+              failedSf2Ids.add(sourceId);
+              return;
+            }
             // Yield every chunk so WebView UI stays 100% responsive during large SF2 upload
             await new Promise((r) => setTimeout(r, 0));
           }
 
           emitJuceEvent('sf2UploadCommit', { sourceId });
-          // Optimistically mark in LRU until native sf2Status confirms 'loaded' or 'failed'
-          touchNativeUploaded(sourceId);
+        } catch {
+          pendingNativeIds.delete(sourceId);
         } finally {
           inFlightSf2Uploads.delete(sourceId);
         }
@@ -223,6 +245,7 @@ export const juceSf2Bridge = {
 
   resetCache: () => {
     uploadedSf2Lru.length = 0;
+    pendingNativeIds.clear();
     failedSf2Ids.clear();
     inFlightSf2Uploads.clear();
   },
