@@ -65,8 +65,14 @@ interface RawGenMap {
   [oper: number]: number;
 }
 
+const GEN_START_ADDRS_OFFSET = 0;
+const GEN_END_ADDRS_OFFSET = 1;
+const GEN_STARTLOOP_ADDRS_OFFSET = 2;
+const GEN_ENDLOOP_ADDRS_OFFSET = 3;
+const GEN_START_ADDRS_COARSE_OFFSET = 4;
 const GEN_INITIAL_FILTER_FC = 8;
 const GEN_INITIAL_FILTER_Q = 9;
+const GEN_END_ADDRS_COARSE_OFFSET = 12;
 const GEN_PAN = 17;
 const GEN_ATTACK_VOL_ENV = 34;
 const GEN_HOLD_VOL_ENV = 35;
@@ -76,7 +82,9 @@ const GEN_RELEASE_VOL_ENV = 38;
 const GEN_INSTRUMENT = 41;
 const GEN_KEY_RANGE = 43;
 const GEN_VEL_RANGE = 44;
+const GEN_STARTLOOP_ADDRS_COARSE_OFFSET = 45;
 const GEN_INITIAL_ATTENUATION = 48;
+const GEN_ENDLOOP_ADDRS_COARSE_OFFSET = 50;
 const GEN_COARSE_TUNE = 51;
 const GEN_FINE_TUNE = 52;
 const GEN_SAMPLE_ID = 53;
@@ -84,7 +92,7 @@ const GEN_SAMPLE_MODES = 54;
 const GEN_SCALE_TUNING = 56;
 const GEN_OVERRIDING_ROOT_KEY = 58;
 
-function readFourCC(bytes: Uint8Array, offset: number): string {
+export function readFourCC(bytes: Uint8Array, offset: number): string {
   if (offset + 4 > bytes.length) return '';
   return String.fromCharCode(
     bytes[offset],
@@ -94,7 +102,7 @@ function readFourCC(bytes: Uint8Array, offset: number): string {
   );
 }
 
-function readFixedString(bytes: Uint8Array, start: number, maxLen: number): string {
+export function readFixedString(bytes: Uint8Array, start: number, maxLen: number): string {
   let end = start;
   const limit = Math.min(bytes.length, start + maxLen);
   while (end < limit && bytes[end] !== 0) end++;
@@ -106,32 +114,35 @@ function readFixedString(bytes: Uint8Array, start: number, maxLen: number): stri
   return out.trim();
 }
 
-function toInt16(u16: number): number {
+export function toInt16(u16: number): number {
   return u16 >= 0x8000 ? u16 - 0x10000 : u16;
 }
 
-function timecentToSec(tc: number, minSec = 0.001): number {
+export function timecentToSec(tc: number, minSec = 0.001): number {
   if (tc <= -12000) return minSec;
   const clamped = Math.max(-12000, Math.min(8000, tc));
   return Math.max(minSec, Math.pow(2, clamped / 1200));
 }
 
-function absCentToHz(cents: number): number {
+export function absCentToHz(cents: number): number {
   const clamped = Math.max(1500, Math.min(13500, cents));
   return 8.1757989156 * Math.pow(2, clamped / 1200);
 }
 
-interface RiffChunkSpan {
+export interface RiffChunkSpan {
   offset: number;
   size: number;
 }
 
-function collectSf2Chunks(bytes: Uint8Array): {
+export interface Sf2ChunkMap {
   bankName: string;
+  majorVersion: number;
   smpl?: RiffChunkSpan;
   sm24?: RiffChunkSpan;
   pdta: Record<string, RiffChunkSpan>;
-} | null {
+}
+
+export function collectSf2Chunks(bytes: Uint8Array): Sf2ChunkMap | null {
   if (bytes.length < 12) return null;
   if (readFourCC(bytes, 0) !== 'RIFF' || readFourCC(bytes, 8) !== 'sfbk') {
     return null;
@@ -139,6 +150,7 @@ function collectSf2Chunks(bytes: Uint8Array): {
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let bankName = '';
+  let majorVersion = 2;
   let smpl: RiffChunkSpan | undefined;
   let sm24: RiffChunkSpan | undefined;
   const pdta: Record<string, RiffChunkSpan> = {};
@@ -158,8 +170,12 @@ function collectSf2Chunks(bytes: Uint8Array): {
         const subSize = view.getUint32(sub + 4, true);
         const subStart = sub + 8;
         const subEnd = Math.min(payloadEnd, subStart + subSize);
-        if (listType === 'INFO' && subId === 'INAM') {
-          bankName = readFixedString(bytes, subStart, subEnd - subStart);
+        if (listType === 'INFO') {
+          if (subId === 'INAM') {
+            bankName = readFixedString(bytes, subStart, subEnd - subStart);
+          } else if (subId === 'ifil' && subEnd - subStart >= 2) {
+            majorVersion = view.getUint16(subStart, true);
+          }
         } else if (listType === 'sdta') {
           if (subId === 'smpl') smpl = { offset: subStart, size: subEnd - subStart };
           else if (subId === 'sm24') sm24 = { offset: subStart, size: subEnd - subStart };
@@ -179,17 +195,22 @@ function collectSf2Chunks(bytes: Uint8Array): {
     cursor += 8 + paddedSize;
   }
 
-  return { bankName, smpl, sm24, pdta };
+  return { bankName, majorVersion, smpl, sm24, pdta };
 }
 
 export function extractSf2Info(bytes: Uint8Array): {
   bankName?: string;
   presets: Sf2PresetSummary[];
+  isCompressedSf3: boolean;
 } {
   const chunks = collectSf2Chunks(bytes);
   if (!chunks || !chunks.pdta.phdr) {
-    return { presets: [] };
+    return { presets: [], isCompressedSf3: false };
   }
+
+  const isCompressedSf3 =
+    chunks.majorVersion >= 3 ||
+    Boolean(chunks.smpl && chunks.smpl.size >= 4 && readFourCC(bytes, chunks.smpl.offset) === 'OggS');
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const phdr = chunks.pdta.phdr;
@@ -209,12 +230,13 @@ export function extractSf2Info(bytes: Uint8Array): {
   return {
     bankName: chunks.bankName || undefined,
     presets,
+    isCompressedSf3,
   };
 }
 
 /**
- * Fast, near-zero-RAM SF2 header & preset scanner for large folder imports.
- * Walks RIFF/LIST chunk headers via File.slice() and completely skips the giant `sdta`/`smpl`
+ * Fast, near-zero-RAM SF2/SF3 header & preset scanner for large folder imports.
+ * Walks RIFF/LIST chunk headers via File.slice() and skips the giant `sdta`/`smpl`
  * audio payload so inspecting a 200 MB SoundFont uses < 256 KB of RAM.
  */
 export async function extractSf2InfoFromFile(file: File): Promise<{
@@ -265,7 +287,10 @@ export async function extractSf2InfoFromFile(file: File): Promise<{
           const subSize = infoView.getUint32(sub + 4, true);
           if (subId === 'INAM' && subSize > 0 && sub + 8 + subSize <= infoBytes.length) {
             bankName = readFixedString(infoBytes, sub + 8, subSize) || undefined;
-            break;
+          } else if (subId === 'ifil' && subSize >= 2 && sub + 10 <= infoBytes.length) {
+            if (infoView.getUint16(sub + 8, true) >= 3) {
+              isCompressedSf3 = true;
+            }
           }
           sub += 8 + subSize + (subSize & 1);
         }
@@ -327,39 +352,8 @@ export async function extractSf2InfoFromFile(file: File): Promise<{
   return { bankName, presets, isCompressedSf3 };
 }
 
-export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null {
-  const chunks = collectSf2Chunks(bytes);
-  if (!chunks || !chunks.smpl) return null;
-  const { pdta, smpl, sm24, bankName } = chunks;
-  if (!pdta.phdr || !pdta.pbag || !pdta.pgen || !pdta.inst || !pdta.ibag || !pdta.igen || !pdta.shdr) {
-    return null;
-  }
-
+export function readSf2SampleHeaders(bytes: Uint8Array, shdrSpan: RiffChunkSpan): Sf2SampleHeader[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-  // Detect SF3 Ogg-compressed sample payload
-  const isCompressedSf3 =
-    smpl.size >= 4 && readFourCC(bytes, smpl.offset) === 'OggS';
-
-  // Convert 16-bit (and optional sm24) PCM into normalized Float32Array
-  const sampleCount = Math.floor(smpl.size / 2);
-  const samples = new Float32Array(sampleCount);
-  if (!isCompressedSf3) {
-    const has24 = sm24 && sm24.size >= sampleCount;
-    for (let i = 0; i < sampleCount; i++) {
-      const s16 = view.getInt16(smpl.offset + i * 2, true);
-      if (has24 && sm24) {
-        const lsb = bytes[sm24.offset + i];
-        const s24 = (s16 << 8) | lsb;
-        samples[i] = s24 / 8388608.0;
-      } else {
-        samples[i] = s16 / 32768.0;
-      }
-    }
-  }
-
-  // Parse shdr (46 bytes each)
-  const shdrSpan = pdta.shdr;
   const shdrCount = Math.floor(shdrSpan.size / 46);
   const sampleHeaders: Sf2SampleHeader[] = [];
   for (let i = 0; i < Math.max(0, shdrCount - 1); i++) {
@@ -377,8 +371,24 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
       sampleType: view.getUint16(base + 44, true),
     });
   }
+  return sampleHeaders;
+}
 
-  // Helper to read bag indices & generators
+export function parseSf2WithSamples(
+  sourceId: string,
+  bytes: Uint8Array,
+  chunks: Sf2ChunkMap,
+  samples: Float32Array,
+  sampleHeaders: Sf2SampleHeader[],
+  isCompressedSf3: boolean
+): ParsedSf2 | null {
+  const { pdta, bankName } = chunks;
+  if (!pdta.phdr || !pdta.pbag || !pdta.pgen || !pdta.inst || !pdta.ibag || !pdta.igen || !pdta.shdr) {
+    return null;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
   const readBags = (span: RiffChunkSpan) => {
     const count = Math.floor(span.size / 4);
     const out: number[] = new Array(count);
@@ -404,7 +414,6 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
   const ibags = readBags(pdta.ibag);
   const igens = readGens(pdta.igen);
 
-  // Parse inst (22 bytes each)
   const instSpan = pdta.inst;
   const instCount = Math.floor(instSpan.size / 22);
   const instHeaders: Array<{ name: string; bagNdx: number }> = [];
@@ -416,7 +425,6 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
     });
   }
 
-  // Build resolved instrument zones
   interface InstZoneRaw {
     keyLo: number;
     keyHi: number;
@@ -471,7 +479,6 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
     instZonesByIdx.push(zones);
   }
 
-  // Parse phdr (38 bytes each)
   const phdrSpan = pdta.phdr;
   const phdrCount = Math.floor(phdrSpan.size / 38);
   const presets: ParsedSf2Preset[] = [];
@@ -531,12 +538,29 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
         if (keyLo > keyHi || velLo > velHi) continue;
 
         const sh = sampleHeaders[iz.sampleId];
-        if (!sh || sh.end <= sh.start || sh.end > samples.length) continue;
-        // Skip compressed SF3 Ogg sample markers if flagged
+        if (!sh) continue;
         if ((sh.sampleType & 0x0010) !== 0) continue;
 
         const getI = (op: number, def = 0) =>
           iz.gens[op] !== undefined ? toInt16(iz.gens[op]) : def;
+
+        const startOff =
+          getI(GEN_START_ADDRS_OFFSET, 0) + getI(GEN_START_ADDRS_COARSE_OFFSET, 0) * 32768;
+        const endOff =
+          getI(GEN_END_ADDRS_OFFSET, 0) + getI(GEN_END_ADDRS_COARSE_OFFSET, 0) * 32768;
+        const loopStartOff =
+          getI(GEN_STARTLOOP_ADDRS_OFFSET, 0) +
+          getI(GEN_STARTLOOP_ADDRS_COARSE_OFFSET, 0) * 32768;
+        const loopEndOff =
+          getI(GEN_ENDLOOP_ADDRS_OFFSET, 0) +
+          getI(GEN_ENDLOOP_ADDRS_COARSE_OFFSET, 0) * 32768;
+
+        const effStart = Math.max(0, Math.min(samples.length, sh.start + startOff));
+        const effEnd = Math.max(0, Math.min(samples.length, sh.end + endOff));
+        if (effEnd <= effStart) continue;
+
+        const effLoopStart = sh.loopStart + loopStartOff;
+        const effLoopEnd = sh.loopEnd + loopEndOff;
 
         const overrideRoot =
           iz.gens[GEN_OVERRIDING_ROOT_KEY] !== undefined
@@ -577,9 +601,9 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
         const sampleModes = (iz.gens[GEN_SAMPLE_MODES] ?? 0) & 0x3;
         const validLoop =
           (sampleModes === 1 || sampleModes === 3) &&
-          sh.loopEnd > sh.loopStart &&
-          sh.loopStart >= sh.start &&
-          sh.loopEnd <= sh.end;
+          effLoopEnd > effLoopStart &&
+          effLoopStart >= effStart &&
+          effLoopEnd <= effEnd;
 
         zones.push({
           keyLo,
@@ -588,10 +612,10 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
           velHi,
           sampleId: iz.sampleId,
           sampleRate: sh.sampleRate,
-          start: sh.start,
-          end: sh.end,
-          loopStart: validLoop ? sh.loopStart : sh.start,
-          loopEnd: validLoop ? sh.loopEnd : sh.end,
+          start: effStart,
+          end: effEnd,
+          loopStart: validLoop ? effLoopStart : effStart,
+          loopEnd: validLoop ? effLoopEnd : effEnd,
           sampleModes: validLoop ? sampleModes : 0,
           rootKey,
           coarseTune,
@@ -629,28 +653,66 @@ export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null 
   };
 }
 
+export function parseSf2(sourceId: string, bytes: Uint8Array): ParsedSf2 | null {
+  const chunks = collectSf2Chunks(bytes);
+  if (!chunks || !chunks.smpl || !chunks.pdta.shdr) return null;
+  const { smpl, sm24 } = chunks;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleHeaders = readSf2SampleHeaders(bytes, chunks.pdta.shdr);
+
+  const hasCompressedSample = sampleHeaders.some((h) => (h.sampleType & 0x0010) !== 0);
+  const isCompressedSf3 =
+    chunks.majorVersion >= 3 ||
+    hasCompressedSample ||
+    (smpl.size >= 4 && readFourCC(bytes, smpl.offset) === 'OggS');
+
+  const sampleCount = Math.floor(smpl.size / 2);
+  const samples = new Float32Array(isCompressedSf3 ? 0 : sampleCount);
+  if (!isCompressedSf3) {
+    const has24 = sm24 && sm24.size >= sampleCount;
+    for (let i = 0; i < sampleCount; i++) {
+      const s16 = view.getInt16(smpl.offset + i * 2, true);
+      if (has24 && sm24) {
+        const lsb = bytes[sm24.offset + i];
+        const s24 = (s16 << 8) | lsb;
+        samples[i] = s24 / 8388608.0;
+      } else {
+        samples[i] = s16 / 32768.0;
+      }
+    }
+  }
+
+  return parseSf2WithSamples(sourceId, bytes, chunks, samples, sampleHeaders, isCompressedSf3);
+}
+
 class Sf2RuntimeStore {
   private banks = new Map<string, ParsedSf2>();
-  private audioBuffers = new Map<string, Map<number, AudioBuffer>>();
-  private readonly maxCachedBanks = 6;
+  private audioBuffers = new Map<string, Map<string, AudioBuffer>>();
+  private readonly maxCachedBanks = 12;
+
+  public setBank(sourceId: string, parsed: ParsedSf2): void {
+    this.banks.delete(sourceId);
+    this.audioBuffers.delete(sourceId);
+    this.banks.set(sourceId, parsed);
+    while (this.banks.size > this.maxCachedBanks) {
+      const oldestKey = this.banks.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.banks.delete(oldestKey);
+      this.audioBuffers.delete(oldestKey);
+    }
+  }
 
   public register(sourceId: string, bytes: Uint8Array): ParsedSf2 | null {
     const existing = this.banks.get(sourceId);
     if (existing) {
-      // Refresh LRU position
       this.banks.delete(sourceId);
       this.banks.set(sourceId, existing);
       return existing;
     }
     const parsed = parseSf2(sourceId, bytes);
-    if (parsed) {
-      this.banks.set(sourceId, parsed);
-      while (this.banks.size > this.maxCachedBanks) {
-        const oldestKey = this.banks.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.banks.delete(oldestKey);
-        this.audioBuffers.delete(oldestKey);
-      }
+    if (parsed && !parsed.isCompressedSf3) {
+      this.setBank(sourceId, parsed);
     }
     return parsed;
   }
@@ -658,7 +720,6 @@ class Sf2RuntimeStore {
   public getBank(sourceId: string): ParsedSf2 | undefined {
     const bank = this.banks.get(sourceId);
     if (bank) {
-      // Refresh LRU position so actively used banks are never evicted first
       this.banks.delete(sourceId);
       this.banks.set(sourceId, bank);
     }
@@ -675,9 +736,9 @@ class Sf2RuntimeStore {
     const sf2 = this.getBank(sourceId);
     if (!sf2 || sf2.presets.length === 0) return null;
 
-    let targetPreset = sf2.presets.find((p) => p.bank === bank && p.preset === preset);
+    const targetPreset = sf2.presets.find((p) => p.bank === bank && p.preset === preset);
     if (!targetPreset) {
-      targetPreset = sf2.presets[0];
+      return null;
     }
 
     let zones = targetPreset.zones.filter(
@@ -688,7 +749,6 @@ class Sf2RuntimeStore {
         velocity127 <= z.velHi
     );
 
-    // Fallback 1: match key range across closest velocity layer(s), preserving stereo L/R pairs
     if (zones.length === 0) {
       let bestVelDist = 10000;
       const matched: Sf2Zone[] = [];
@@ -711,7 +771,6 @@ class Sf2RuntimeStore {
       zones = matched;
     }
 
-    // Fallback 2: pick nearest key zone(s) across the preset, preserving stereo L/R pairs
     if (zones.length === 0 && targetPreset.zones.length > 0) {
       let bestKeyDist = 10000;
       let bestVelDist = 10000;
@@ -748,11 +807,12 @@ class Sf2RuntimeStore {
   ): AudioBuffer | null {
     let bankBuffers = this.audioBuffers.get(sf2.sourceId);
     if (!bankBuffers) {
-      bankBuffers = new Map<number, AudioBuffer>();
+      bankBuffers = new Map<string, AudioBuffer>();
       this.audioBuffers.set(sf2.sourceId, bankBuffers);
     }
 
-    const cached = bankBuffers.get(zone.sampleId);
+    const bufferKey = `${zone.sampleId}:${zone.start}:${zone.end}`;
+    const cached = bankBuffers.get(bufferKey);
     if (cached) return cached;
 
     const length = zone.end - zone.start;
@@ -761,13 +821,8 @@ class Sf2RuntimeStore {
     const safeRate = Math.max(8000, Math.min(192000, zone.sampleRate || 44100));
     const buf = ctx.createBuffer(1, length, safeRate);
     buf.getChannelData(0).set(sf2.samples.subarray(zone.start, zone.end));
-    bankBuffers.set(zone.sampleId, buf);
+    bankBuffers.set(bufferKey, buf);
     return buf;
-  }
-
-  public clear() {
-    this.banks.clear();
-    this.audioBuffers.clear();
   }
 }
 

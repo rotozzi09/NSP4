@@ -381,7 +381,7 @@ export interface LiveMidiConfig {
   ccMappings: MidiControllerMapping[];
 }
 
-export type TimbreFormat = 'ns4p' | 'npno' | 'nsmp4' | 'nsmp3' | 'sf2' | 'sf3' | 'sfz' | 'preset';
+export type TimbreFormat = 'ns4p' | 'npno' | 'nsmp4' | 'nsmp3' | 'nsmp' | 'sf2' | 'sf3' | 'sfz' | 'preset';
 
 export type TimbreCategory =
   | 'pianos-acusticos'

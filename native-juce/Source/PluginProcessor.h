@@ -102,7 +102,7 @@ private:
         std::thread thread;
         std::shared_ptr<std::atomic<bool>> done;
     };
-    static constexpr size_t kMaxCachedSf2Banks = 6;
+    static constexpr size_t kMaxCachedSf2Banks = 12;
     void emitSf2Status(const std::string& sourceId,
                        const char* status,
                        const char* reason = nullptr,

@@ -102,7 +102,19 @@ export function getTimbreCategoryMeta(cat: TimbreCategory): TimbreCategoryMeta {
 }
 
 export function isSupportedTimbreFileName(name: string): boolean {
-  return /\.(npno|nsmp4|nsmp3|sf2|sf3|sfz|ns4p|ns4l|ns4y|ns4n|ns4o)$/i.test(name);
+  return /\.(npno|nsmp4|nsmp3|nsmp|sf2|sf3|sfz|ns4p|ns4l|ns4y|ns4n|ns4o)$/i.test(name);
+}
+
+export function isNativeSampleBankFormat(format: TimbreFormat): boolean {
+  return (
+    format === 'sf2' ||
+    format === 'sf3' ||
+    format === 'sfz' ||
+    format === 'npno' ||
+    format === 'nsmp4' ||
+    format === 'nsmp3' ||
+    format === 'nsmp'
+  );
 }
 
 export function inferPianoCategory(
@@ -222,6 +234,9 @@ function detectFormat(path: string): {
   }
   if (lower.endsWith('.nsmp3')) {
     return { format: 'nsmp3', targetSection: 'synth' };
+  }
+  if (lower.endsWith('.nsmp')) {
+    return { format: 'nsmp', targetSection: 'synth' };
   }
   if (lower.endsWith('.sf2')) {
     return { format: 'sf2', targetSection: 'piano' };
@@ -477,13 +492,16 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
       name: entryBaseName,
       targetSection: detectedSection,
     });
+    const isNordSample =
+      format === 'npno' || format === 'nsmp4' || format === 'nsmp3' || format === 'nsmp';
     const targetSection: RestoreEntry['targetSection'] =
-      inferredCat === 'organ' && (format === 'sf2' || format === 'sf3' || format === 'sfz' || format === 'nsmp4' || format === 'nsmp3')
+      inferredCat === 'organ' &&
+      (format === 'sf2' || format === 'sf3' || format === 'sfz' || format === 'nsmp4' || format === 'nsmp3' || format === 'nsmp')
         ? 'organ'
         : inferredCat &&
           detectedSection !== 'program' &&
           detectedSection !== 'other' &&
-          (format === 'sf2' || format === 'sf3')
+          (format === 'sf2' || format === 'sf3' || isNordSample)
         ? getTimbreCategoryMeta(inferredCat).targetSection
         : detectedSection;
     const cbin = rawBytes ? parseCbinTag(rawBytes) : {};
@@ -502,6 +520,8 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
       });
       entries.push(...sf2Items);
     } else {
+      const sf2SourceId =
+        isNordSample && rawBytes ? makeSf2SourceId(entryPath, rawBytes) : undefined;
       entries.push({
         id: `entry-${i}-${entryPath}`,
         archivePath: entryPath,
@@ -514,6 +534,9 @@ export function parseRestoreArchive(fileName: string, buffer: ArrayBuffer): Rest
         cbinTag: cbin.tag,
         zonesCount,
         rawBytes,
+        sf2SourceId,
+        sf2Bank: sf2SourceId ? 0 : undefined,
+        sf2Preset: sf2SourceId ? 0 : undefined,
       });
     }
   }
@@ -606,6 +629,8 @@ export function inspectTimbreEntries(
     });
   }
 
+  const isNordSample =
+    format === 'npno' || format === 'nsmp4' || format === 'nsmp3' || format === 'nsmp';
   let displayName = baseName;
   let zonesCount: number | undefined;
   if (format === 'sfz') {
@@ -613,6 +638,7 @@ export function inspectTimbreEntries(
   } else {
     displayName = parseSoundFontName(bytes) || displayName;
   }
+  const sf2SourceId = isNordSample ? makeSf2SourceId(archivePath, bytes) : undefined;
 
   return [
     {
@@ -628,6 +654,9 @@ export function inspectTimbreEntries(
       zonesCount,
       isAdded: true,
       rawBytes: bytes,
+      sf2SourceId,
+      sf2Bank: sf2SourceId ? 0 : undefined,
+      sf2Preset: sf2SourceId ? 0 : undefined,
     },
   ];
 }
@@ -743,13 +772,22 @@ export async function inspectTimbreFileLazy(
   timbreFileStore.registerFile(fileKey, file);
   let cbin: { tag?: string; bank?: string } = {};
   let zonesCount: number | undefined;
+  let sf2SourceId: string | undefined;
+  const isNordSample =
+    format === 'npno' || format === 'nsmp4' || format === 'nsmp3' || format === 'nsmp';
   try {
-    if (format === 'sfz' && file.size < 2 * 1024 * 1024) {
+    if (format === 'sfz' && file.size < 4 * 1024 * 1024) {
       const text = await file.text();
       zonesCount = countSfzRegions(text);
+      sf2SourceId = `sfz-${baseName.toLowerCase().replace(/[^a-z0-9]/g, '_')}-${file.size}-${Math.abs(file.lastModified % 1000000)}`;
+      timbreFileStore.registerFile(sf2SourceId, file);
     } else {
       const headBuf = await file.slice(0, 256).arrayBuffer();
       cbin = parseCbinTag(new Uint8Array(headBuf));
+      if (isNordSample) {
+        sf2SourceId = `nord-${baseName.toLowerCase().replace(/[^a-z0-9]/g, '_')}-${file.size}-${Math.abs(file.lastModified % 1000000)}`;
+        timbreFileStore.registerFile(sf2SourceId, file);
+      }
     }
   } catch {
     // keep defaults
@@ -769,6 +807,9 @@ export async function inspectTimbreFileLazy(
       zonesCount,
       isAdded: true,
       fileKey,
+      sf2SourceId,
+      sf2Bank: sf2SourceId ? 0 : undefined,
+      sf2Preset: sf2SourceId ? 0 : undefined,
     },
   ];
 }

@@ -60,6 +60,10 @@ public:
     static std::shared_ptr<const Sf2Bank> parseFromMemory(const std::string& sourceId,
                                                           const void* data,
                                                           size_t sizeBytes);
+    static std::shared_ptr<const Sf2Bank> createDecodedBank(std::string sourceId,
+                                                            std::string bankName,
+                                                            std::vector<int16_t> samples,
+                                                            std::vector<Sf2Preset> presets);
 
     const std::string& getSourceId() const { return sourceId_; }
     const std::vector<int16_t>& getSamples() const { return samples_; }

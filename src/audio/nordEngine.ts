@@ -631,7 +631,16 @@ export class NordAudioEngine {
   public syncSf2Entries(entries: RestoreEntry[]) {
     this.sf2EntriesByName.clear();
     for (const entry of entries) {
-      if ((entry.format === 'sf2' || entry.format === 'sf3') && entry.sf2SourceId) {
+      if (
+        (entry.format === 'sf2' ||
+          entry.format === 'sf3' ||
+          entry.format === 'sfz' ||
+          entry.format === 'npno' ||
+          entry.format === 'nsmp4' ||
+          entry.format === 'nsmp3' ||
+          entry.format === 'nsmp') &&
+        entry.sf2SourceId
+      ) {
         this.sf2EntriesByName.set(entry.name, entry);
       }
     }
@@ -639,6 +648,10 @@ export class NordAudioEngine {
 
   public registerSf2Bytes(sourceId: string, bytes: Uint8Array) {
     return sf2Store.register(sourceId, bytes);
+  }
+
+  public isSf2Loaded(sourceId: string): boolean {
+    return sf2Store.getBank(sourceId) !== undefined;
   }
 
   public syncZoneShifts(shifts: { org: number; pno: number; syn: number }) {

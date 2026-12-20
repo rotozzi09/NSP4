@@ -20,7 +20,14 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(JUCE)
+FetchContent_Declare(
+    stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG        master
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(JUCE stb)
 
 set(WEB_UI_ZIP "${CMAKE_CURRENT_SOURCE_DIR}/webui.zip")
 if(NOT EXISTS "${WEB_UI_ZIP}")
@@ -68,6 +75,9 @@ target_sources(NordStage4Native
         Source/NordDspEngine.cpp
         Source/Sf2Engine.h
         Source/Sf2Engine.cpp
+        Source/NordBankDecoder.h
+        Source/NordBankDecoder.cpp
+        Source/StbVorbisImpl.c
         Source/PluginHostRack.h
         Source/PluginHostRack.cpp
         Source/PluginProcessor.h
@@ -83,7 +93,10 @@ target_compile_definitions(NordStage4Native
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_PLUGINHOST_VST3=1
         JUCE_MODAL_LOOPS_PERMITTED=1
+        NORD_HAS_STB_VORBIS=1
 )
+
+target_include_directories(NordStage4Native PRIVATE "${stb_SOURCE_DIR}")
 
 if(APPLE)
     target_compile_definitions(NordStage4Native

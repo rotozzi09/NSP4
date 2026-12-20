@@ -31,7 +31,7 @@ import {
   parseRestoreArchive,
   TIMBRE_CATEGORIES,
 } from '../utils/restoreArchive';
-import { timbreFileStore } from '../utils/timbreFileStore';
+import { isCompanionAudioFileName, timbreFileStore } from '../utils/timbreFileStore';
 
 type MenuTab = 'restore' | 'audio' | 'midi';
 type EntryFilter = 'all' | 'organ' | 'piano-a' | 'piano-b' | 'synth' | 'program' | 'added';
@@ -206,11 +206,20 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   };
 
   const importTimbreFiles = async (rawFiles: File[], source: 'arquivo' | 'pasta') => {
+    let companionCount = 0;
+    for (const f of rawFiles) {
+      if (isCompanionAudioFileName(f.name)) {
+        timbreFileStore.registerCompanionFile(f);
+        companionCount++;
+      }
+    }
     const validFiles = rawFiles.filter((f) => isSupportedTimbreFileName(f.name));
     if (validFiles.length === 0) {
       setStatusMsg(
-        source === 'pasta'
-          ? 'Nenhum timbre válido (.npno, .nsmp4, .nsmp3, .sf2, .sf3, .sfz, .ns4p, .ns4o) encontrado na pasta selecionada.'
+        companionCount > 0
+          ? `${companionCount} arquivo(s) de amostra (.wav/.flac/.ogg) indexado(s) para uso com .sfz.`
+          : source === 'pasta'
+          ? 'Nenhum timbre válido (.npno, .nsmp4, .nsmp3, .nsmp, .sf2, .sf3, .sfz, .ns4p, .ns4o) encontrado na pasta selecionada.'
           : 'Nenhum arquivo de timbre suportado selecionado.'
       );
       return;
@@ -257,15 +266,19 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           : 'piano-a'
         : 'synth'
     );
-    const ignoredCount = rawFiles.length - validFiles.length;
+    const ignoredCount = rawFiles.length - validFiles.length - companionCount;
     const sf2Count = added.filter((item) => item.format === 'sf2').length;
-    const nordOnlyCount = added.filter((item) =>
-      ['npno', 'nsmp4', 'nsmp3', 'sfz', 'sf3'].includes(item.format)
+    const sf3Count = added.filter((item) => item.format === 'sf3').length;
+    const sfzCount = added.filter((item) => item.format === 'sfz').length;
+    const nordSampleCount = added.filter((item) =>
+      ['npno', 'nsmp4', 'nsmp3', 'nsmp'].includes(item.format)
     ).length;
     setStatusMsg(
       `${added.length} timbre(s) em "${meta.label}" → ${meta.routingHint}` +
-        (sf2Count > 0 ? ` · ${sf2Count} SF2 PCM (áudio real sob demanda)` : '') +
-        (nordOnlyCount > 0 ? ` · ${nordOnlyCount} sem decoder PCM (usa motor interno)` : '') +
+        (sf2Count > 0 ? ` · ${sf2Count} SF2 PCM` : '') +
+        (sf3Count > 0 ? ` · ${sf3Count} SF3 Ogg` : '') +
+        (sfzCount > 0 ? ` · ${sfzCount} SFZ (${companionCount} áudio(s) na pasta)` : '') +
+        (nordSampleCount > 0 ? ` · ${nordSampleCount} Nord (.npno/.nsmp) PCM nativo` : '') +
         (ignoredCount > 0 ? ` · ${ignoredCount} ignorado(s)` : '') +
         (failedCount > 0 ? ` · ${failedCount} erro(s)` : '') +
         '.'
@@ -373,8 +386,8 @@ export const MenuModal: React.FC<MenuModalProps> = ({
               </h2>
               <p className="text-[11px] text-[#929aa6]">
                 {juceActive
-                  ? 'Motor Nativo JUCE Ativo · PCM real para .sf2'
-                  : 'Prévia Web Audio · PCM real para .sf2 (CoreAudio/ASIO no build nativo JUCE)'}
+                  ? 'Motor Nativo JUCE Ativo · PCM real (.npno, .nsmp4, .nsmp3, .nsmp, .sf2, .sf3, .sfz)'
+                  : 'Interface de palco · Áudio nativo Mac (CoreAudio) e Windows (ASIO/WASAPI) no app instalado'}
               </p>
             </div>
           </div>
@@ -500,7 +513,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     ref={timbreInputRef}
                     type="file"
                     multiple
-                    accept=".npno,.nsmp4,.nsmp3,.sf2,.sf3,.sfz,.ns4p,.ns4l,.ns4y,.ns4n,.ns4o"
+                    accept=".npno,.nsmp4,.nsmp3,.nsmp,.sf2,.sf3,.sfz,.ns4p,.ns4l,.ns4y,.ns4n,.ns4o"
                     onChange={handleImportSingleTimbres}
                     className="hidden"
                   />
@@ -698,7 +711,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   <div className="p-6 text-center text-xs text-[#798290]">
                     {restoreArchive
                       ? 'Nenhum item encontrado com esse filtro.'
-                      : 'Leitura/escrita .ns4b e reprodução PCM real para SoundFonts .sf2. Formatos .npno/.nsmp4/.nsmp3/.sf3/.sfz ainda não possuem decoder PCM.'}
+                      : 'Leitura/escrita .ns4b e reprodução PCM nativa para .npno, .nsmp, .nsmp3, .nsmp4, .sf2, .sf3 e .sfz no app Mac/Windows.'}
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs">
@@ -748,17 +761,24 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                 </span>
                               ) : entry.format === 'sf3' ? (
                                 <span
-                                  className="ml-1.5 rounded bg-[#4a2e10] px-1.5 py-0.5 text-[9px] font-bold text-[#f9c77f]"
-                                  title="SF3 usa compressão Ogg — sem decoder nativo no motor atual"
+                                  className="ml-1.5 rounded bg-[#143b42] px-1.5 py-0.5 text-[9px] font-bold text-[#7ee8f5]"
+                                  title="SoundFont 3 Ogg Vorbis — decoder WASM/nativo real"
                                 >
                                   SF3 Ogg
                                 </span>
-                              ) : ['npno', 'nsmp4', 'nsmp3', 'sfz'].includes(entry.format) ? (
+                              ) : entry.format === 'sfz' ? (
                                 <span
-                                  className="ml-1.5 rounded bg-[#432318] px-1.5 py-0.5 text-[9px] font-bold text-[#ffb199]"
-                                  title="Formato proprietário Nord / sem decoder PCM — toca o motor sintetizado interno. Use .sf2 para samples reais."
+                                  className="ml-1.5 rounded bg-[#163452] px-1.5 py-0.5 text-[9px] font-bold text-[#8cc8ff]"
+                                  title="SFZ — carrega samples .wav/.flac/.ogg/.mp3 da pasta importada"
                                 >
-                                  Sem PCM
+                                  SFZ PCM
+                                </span>
+                              ) : ['npno', 'nsmp4', 'nsmp3', 'nsmp'].includes(entry.format) ? (
+                                <span
+                                  className="ml-1.5 rounded bg-[#143d27] px-1.5 py-0.5 text-[9px] font-bold text-[#7df0a9]"
+                                  title="Formato Nord com decodificador PCM nativo C++ integrado"
+                                >
+                                  {entry.format === 'npno' ? 'NPNO PCM' : 'NSMP PCM'}
                                 </span>
                               ) : null}
                               {entry.bank && (
@@ -785,10 +805,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                     type="button"
                                     onClick={() => {
                                       onApplyRestoreEntry(entry);
+                                      const isSampleBank = ['sf2', 'sf3', 'sfz', 'npno', 'nsmp4', 'nsmp3', 'nsmp'].includes(entry.format);
                                       setStatusMsg(
-                                        entry.format === 'sf2'
-                                          ? `Timbre "${entry.name}" enviado para O R (carregando PCM real...).`
-                                          : `Timbre "${entry.name}" carregado em O R (formato .${entry.format} sem decoder PCM — usando motor de órgão interno).`
+                                        isSampleBank
+                                          ? `Timbre "${entry.name}" (.${entry.format}) enviado para O R (carregando PCM nativo...).`
+                                          : `Timbre "${entry.name}" carregado em O R.`
                                       );
                                     }}
                                     className="rounded border border-[#a16207] bg-[#713f12] px-2 py-0.5 text-[10px] font-bold text-[#fde68a] hover:bg-[#854d0e]"
@@ -805,10 +826,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                       const organHint = organEnabled
                                         ? ' (Aviso: O R está ligado em layer — desligue ON do Organ para ouvir só este timbre.)'
                                         : '';
+                                      const isSampleBank = ['sf2', 'sf3', 'sfz', 'npno', 'nsmp4', 'nsmp3', 'nsmp'].includes(entry.format);
                                       setStatusMsg(
-                                        entry.format === 'sf2'
-                                          ? `Timbre "${entry.name}" enviado para P ${pianoTarget} (carregando PCM real...).${organHint}`
-                                          : `Timbre "${entry.name}" carregado em P ${pianoTarget} (formato .${entry.format} sem decoder PCM — usa motor interno; use .sf2 para samples reais).${organHint}`
+                                        isSampleBank
+                                          ? `Timbre "${entry.name}" (.${entry.format}) enviado para P ${pianoTarget} (carregando PCM nativo...).${organHint}`
+                                          : `Timbre "${entry.name}" carregado em P ${pianoTarget}.${organHint}`
                                       );
                                     }}
                                     className="rounded border border-[#3d4554] bg-[#252a34] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-[#323946]"
@@ -831,10 +853,11 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                                             const organHint = organEnabled
                                               ? ' (Aviso: O R está ligado em layer — desligue ON do Organ para ouvir só este timbre.)'
                                               : '';
+                                            const isSampleBank = ['sf2', 'sf3', 'sfz', 'npno', 'nsmp4', 'nsmp3', 'nsmp'].includes(entry.format);
                                             setStatusMsg(
-                                              entry.format === 'sf2'
-                                                ? `Timbre "${entry.name}" carregado em S ${ch} (carregando PCM real...).${organHint}`
-                                                : `Timbre "${entry.name}" carregado em S ${ch} (formato .${entry.format} sem decoder PCM — usa motor interno).${organHint}`
+                                              isSampleBank
+                                                ? `Timbre "${entry.name}" (.${entry.format}) carregado em S ${ch} (carregando PCM nativo...).${organHint}`
+                                                : `Timbre "${entry.name}" carregado em S ${ch}.${organHint}`
                                             );
                                           }}
                                           className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${

@@ -1,13 +1,29 @@
 #include "Sf2Engine.h"
+#include "NordBankDecoder.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <cstdlib>
+
+#ifdef NORD_HAS_STB_VORBIS
+extern "C" int stb_vorbis_decode_memory(const unsigned char* mem,
+                                        int len,
+                                        int* channels,
+                                        int* sample_rate,
+                                        short** output);
+#endif
 
 namespace nord {
 
 namespace {
+constexpr uint16_t kGenStartAddrsOffset = 0;
+constexpr uint16_t kGenEndAddrsOffset = 1;
+constexpr uint16_t kGenStartloopAddrsOffset = 2;
+constexpr uint16_t kGenEndloopAddrsOffset = 3;
+constexpr uint16_t kGenStartAddrsCoarseOffset = 4;
 constexpr uint16_t kGenInitialFilterFc = 8;
+constexpr uint16_t kGenEndAddrsCoarseOffset = 12;
 constexpr uint16_t kGenPan = 17;
 constexpr uint16_t kGenAttackVolEnv = 34;
 constexpr uint16_t kGenHoldVolEnv = 35;
@@ -17,7 +33,9 @@ constexpr uint16_t kGenReleaseVolEnv = 38;
 constexpr uint16_t kGenInstrument = 41;
 constexpr uint16_t kGenKeyRange = 43;
 constexpr uint16_t kGenVelRange = 44;
+constexpr uint16_t kGenStartloopAddrsCoarseOffset = 45;
 constexpr uint16_t kGenInitialAttenuation = 48;
+constexpr uint16_t kGenEndloopAddrsCoarseOffset = 50;
 constexpr uint16_t kGenCoarseTune = 51;
 constexpr uint16_t kGenFineTune = 52;
 constexpr uint16_t kGenSampleId = 53;
@@ -77,11 +95,28 @@ struct Span {
 };
 } // namespace
 
+std::shared_ptr<const Sf2Bank> Sf2Bank::createDecodedBank(std::string sourceId,
+                                                            std::string bankName,
+                                                            std::vector<int16_t> samples,
+                                                            std::vector<Sf2Preset> presets) {
+    if (samples.empty() || presets.empty())
+        return nullptr;
+    auto bank = std::make_shared<Sf2Bank>();
+    bank->sourceId_ = std::move(sourceId);
+    bank->bankName_ = std::move(bankName);
+    bank->samples_ = std::move(samples);
+    bank->presets_ = std::move(presets);
+    return bank;
+}
+
 std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourceId,
                                                         const void* rawData,
                                                         size_t sizeBytes) {
     if (!rawData || sizeBytes < 24)
         return nullptr;
+
+    if (NordBankDecoder::isCbinContainer(rawData, sizeBytes))
+        return NordBankDecoder::parseFromMemory(sourceId, rawData, sizeBytes);
 
     const auto* bytes = static_cast<const uint8_t*>(rawData);
     if (!matchFourCC(bytes, "RIFF") || !matchFourCC(bytes + 8, "sfbk"))
@@ -90,6 +125,7 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     Span smplSpan;
     std::unordered_map<std::string, Span> pdta;
     std::string bankName;
+    uint16_t majorVersion = 2;
 
     size_t cursor = 12;
     while (cursor + 8 <= sizeBytes) {
@@ -116,8 +152,12 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                     : subStart + static_cast<size_t>(subSize);
                 const size_t actualSize = subEnd - subStart;
 
-                if (isInfo && matchFourCC(sh, "INAM")) {
-                    bankName = readFixedAscii(bytes + subStart, actualSize);
+                if (isInfo) {
+                    if (matchFourCC(sh, "INAM")) {
+                        bankName = readFixedAscii(bytes + subStart, actualSize);
+                    } else if (matchFourCC(sh, "ifil") && actualSize >= 2) {
+                        majorVersion = readU16(bytes + subStart);
+                    }
                 } else if (isSdta) {
                     if (matchFourCC(sh, "smpl")) smplSpan = { subStart, actualSize };
                 } else if (isPdta) {
@@ -141,10 +181,6 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     if (!smplSpan.valid())
         return nullptr;
 
-    // Skip SF3 Ogg-compressed samples safely
-    if (smplSpan.size >= 4 && matchFourCC(bytes + smplSpan.offset, "OggS"))
-        return nullptr;
-
     const auto itPhdr = pdta.find("phdr");
     const auto itPbag = pdta.find("pbag");
     const auto itPgen = pdta.find("pgen");
@@ -163,18 +199,12 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
     bank->sourceId_ = sourceId;
     bank->bankName_ = bankName;
 
-    // Keep PCM samples as int16_t (50% less RAM, faster L1/L2 cache access)
-    const size_t numSamples = smplSpan.size / 2;
-    if (numSamples == 0)
-        return nullptr;
-    bank->samples_.resize(numSamples);
-    std::memcpy(bank->samples_.data(), bytes + smplSpan.offset, numSamples * sizeof(int16_t));
-
     // Parse shdr (46 bytes)
     const size_t shdrCount = itShdr->second.size / 46;
     if (shdrCount < 2)
         return nullptr;
     bank->sampleHeaders_.reserve(shdrCount - 1);
+    bool hasOggSample = false;
     for (size_t i = 0; i < shdrCount - 1; ++i) {
         const uint8_t* p = bytes + itShdr->second.offset + i * 46;
         Sf2SampleHeader h;
@@ -189,7 +219,91 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
         h.correction = static_cast<int8_t>(p[41]);
         h.sampleLink = readU16(p + 42);
         h.sampleType = readU16(p + 44);
+        if ((h.sampleType & 0x0010u) != 0)
+            hasOggSample = true;
         bank->sampleHeaders_.push_back(std::move(h));
+    }
+
+    const bool isSf3 = hasOggSample || majorVersion >= 3 ||
+                       (smplSpan.size >= 4 && matchFourCC(bytes + smplSpan.offset, "OggS"));
+
+    if (!isSf3) {
+        // Keep PCM samples as int16_t (50% less RAM, faster L1/L2 cache access)
+        const size_t numSamples = smplSpan.size / 2;
+        if (numSamples == 0)
+            return nullptr;
+        bank->samples_.resize(numSamples);
+        std::memcpy(bank->samples_.data(), bytes + smplSpan.offset, numSamples * sizeof(int16_t));
+    } else {
+       #ifndef NORD_HAS_STB_VORBIS
+        return nullptr;
+       #else
+        size_t decodedOggCount = 0;
+        for (auto& h : bank->sampleHeaders_) {
+            const uint32_t newStart = static_cast<uint32_t>(bank->samples_.size());
+            if ((h.sampleType & 0x0010u) != 0) {
+                const size_t byteStart = std::min<size_t>(h.start, smplSpan.size);
+                const size_t byteEnd = std::min<size_t>(std::max<size_t>(h.end, byteStart), smplSpan.size);
+                const size_t byteLen = byteEnd - byteStart;
+                int channels = 0;
+                int sr = 0;
+                short* pcmOut = nullptr;
+                int frames = 0;
+                if (byteLen >= 28 && matchFourCC(bytes + smplSpan.offset + byteStart, "OggS")) {
+                    frames = stb_vorbis_decode_memory(
+                        bytes + smplSpan.offset + byteStart,
+                        static_cast<int>(byteLen),
+                        &channels,
+                        &sr,
+                        &pcmOut);
+                }
+                if (frames > 0 && channels > 0 && pcmOut != nullptr) {
+                    const uint32_t newEnd = newStart + static_cast<uint32_t>(frames);
+                    bank->samples_.reserve(bank->samples_.size() + static_cast<size_t>(frames));
+                    for (int f = 0; f < frames; ++f) {
+                        bank->samples_.push_back(static_cast<int16_t>(pcmOut[f * channels]));
+                    }
+                    std::free(pcmOut);
+                    const uint32_t relLs = h.loopStart;
+                    const uint32_t relLe = h.loopEnd;
+                    const bool validLoop = relLe > relLs && relLe <= static_cast<uint32_t>(frames);
+                    h.start = newStart;
+                    h.end = newEnd;
+                    h.loopStart = validLoop ? newStart + relLs : newStart;
+                    h.loopEnd = validLoop ? newStart + relLe : newEnd;
+                    if (sr > 0) h.sampleRate = static_cast<uint32_t>(sr);
+                    h.sampleType &= static_cast<uint16_t>(~0x0010u);
+                    decodedOggCount++;
+                } else {
+                    if (pcmOut) std::free(pcmOut);
+                    h.start = newStart;
+                    h.end = newStart;
+                    h.loopStart = newStart;
+                    h.loopEnd = newStart;
+                    h.sampleType &= static_cast<uint16_t>(~0x0010u);
+                }
+            } else {
+                const size_t byteStart = std::min<size_t>(static_cast<size_t>(h.start) * 2, smplSpan.size);
+                const size_t byteEnd = std::min<size_t>(std::max<size_t>(static_cast<size_t>(h.end) * 2, byteStart), smplSpan.size);
+                const size_t count = (byteEnd - byteStart) / 2;
+                const uint32_t newEnd = newStart + static_cast<uint32_t>(count);
+                if (count > 0) {
+                    const size_t oldSz = bank->samples_.size();
+                    bank->samples_.resize(oldSz + count);
+                    std::memcpy(bank->samples_.data() + oldSz, bytes + smplSpan.offset + byteStart, count * sizeof(int16_t));
+                }
+                const uint32_t relLs = h.loopStart >= h.start ? (h.loopStart - h.start) : 0;
+                const uint32_t relLe = h.loopEnd >= h.start ? (h.loopEnd - h.start) : 0;
+                const bool validLoop = relLe > relLs && relLe <= static_cast<uint32_t>(count);
+                h.start = newStart;
+                h.end = newEnd;
+                h.loopStart = validLoop ? newStart + relLs : newStart;
+                h.loopEnd = validLoop ? newStart + relLe : newEnd;
+            }
+        }
+        if (bank->samples_.empty() || (hasOggSample && decodedOggCount == 0))
+            return nullptr;
+       #endif
     }
 
     auto readBags = [bytes](const Span& s) {
@@ -357,8 +471,6 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                     continue;
 
                 const auto& sh = bank->sampleHeaders_[static_cast<size_t>(iz.sampleId)];
-                if (sh.end <= sh.start || sh.end > bank->samples_.size())
-                    continue;
                 if ((sh.sampleType & 0x0010) != 0)
                     continue;
 
@@ -367,6 +479,24 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                     return it != iz.gens.end() ? static_cast<int>(static_cast<int16_t>(it->second)) : def;
                 };
 
+                const int64_t startOff = static_cast<int64_t>(getI(kGenStartAddrsOffset, 0)) +
+                                         static_cast<int64_t>(getI(kGenStartAddrsCoarseOffset, 0)) * 32768;
+                const int64_t endOff = static_cast<int64_t>(getI(kGenEndAddrsOffset, 0)) +
+                                       static_cast<int64_t>(getI(kGenEndAddrsCoarseOffset, 0)) * 32768;
+                const int64_t loopStartOff = static_cast<int64_t>(getI(kGenStartloopAddrsOffset, 0)) +
+                                             static_cast<int64_t>(getI(kGenStartloopAddrsCoarseOffset, 0)) * 32768;
+                const int64_t loopEndOff = static_cast<int64_t>(getI(kGenEndloopAddrsOffset, 0)) +
+                                           static_cast<int64_t>(getI(kGenEndloopAddrsCoarseOffset, 0)) * 32768;
+
+                const int64_t totalSamples = static_cast<int64_t>(bank->samples_.size());
+                const int64_t effStart = std::clamp<int64_t>(static_cast<int64_t>(sh.start) + startOff, 0, totalSamples);
+                const int64_t effEnd = std::clamp<int64_t>(static_cast<int64_t>(sh.end) + endOff, 0, totalSamples);
+                if (effEnd <= effStart)
+                    continue;
+
+                const int64_t effLoopStart = static_cast<int64_t>(sh.loopStart) + loopStartOff;
+                const int64_t effLoopEnd = static_cast<int64_t>(sh.loopEnd) + loopEndOff;
+
                 Sf2Zone z;
                 z.keyLo = keyLo;
                 z.keyHi = keyHi;
@@ -374,8 +504,8 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                 z.velHi = velHi;
                 z.sampleId = iz.sampleId;
                 z.sampleRate = sh.sampleRate;
-                z.start = sh.start;
-                z.end = sh.end;
+                z.start = static_cast<uint32_t>(effStart);
+                z.end = static_cast<uint32_t>(effEnd);
 
                 const int overrideRoot = getI(kGenOverridingRootKey, -1);
                 z.rootKey = (overrideRoot >= 0 && overrideRoot <= 127)
@@ -408,12 +538,12 @@ std::shared_ptr<const Sf2Bank> Sf2Bank::parseFromMemory(const std::string& sourc
                     mode = static_cast<int>(it->second & 0x3u);
 
                 const bool validLoop = (mode == 1 || mode == 3) &&
-                                       sh.loopEnd > sh.loopStart &&
-                                       sh.loopStart >= sh.start &&
-                                       sh.loopEnd <= sh.end;
+                                       effLoopEnd > effLoopStart &&
+                                       effLoopStart >= effStart &&
+                                       effLoopEnd <= effEnd;
                 z.sampleModes = validLoop ? mode : 0;
-                z.loopStart = validLoop ? sh.loopStart : sh.start;
-                z.loopEnd = validLoop ? sh.loopEnd : sh.end;
+                z.loopStart = validLoop ? static_cast<uint32_t>(effLoopStart) : z.start;
+                z.loopEnd = validLoop ? static_cast<uint32_t>(effLoopEnd) : z.end;
 
                 preset.zones.push_back(z);
             }
@@ -433,7 +563,7 @@ const Sf2Preset* Sf2Bank::findPreset(int bank, int preset) const {
         if (p.bank == bank && p.preset == preset)
             return &p;
     }
-    return presets_.empty() ? nullptr : &presets_[0];
+    return nullptr;
 }
 
 // =============================================================================

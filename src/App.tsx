@@ -12,6 +12,8 @@ import {
   subscribeJuceEvent,
 } from './audio/juceBridge';
 import { nordEngine } from './audio/nordEngine';
+import { decodeSf3ToParsedSf2 } from './audio/sf3Decoder';
+import { buildSf2BytesFromSfz } from './audio/sfzParser';
 import { BayEffects } from './components/BayEffects';
 import { BayMaster } from './components/BayMaster';
 import { BayOrgan } from './components/BayOrgan';
@@ -500,7 +502,16 @@ export default function App() {
   const sf2EntriesByName = useMemo(() => {
     const map = new Map<string, RestoreEntry>();
     for (const e of restoreArchive?.entries ?? []) {
-      if ((e.format === 'sf2' || e.format === 'sf3') && e.sf2SourceId) {
+      if (
+        (e.format === 'sf2' ||
+          e.format === 'sf3' ||
+          e.format === 'sfz' ||
+          e.format === 'npno' ||
+          e.format === 'nsmp4' ||
+          e.format === 'nsmp3' ||
+          e.format === 'nsmp') &&
+        e.sf2SourceId
+      ) {
         map.set(e.name, e);
       }
     }
@@ -722,12 +733,66 @@ export default function App() {
             continue;
           }
         }
+        if (entry.format === 'sfz') {
+          const sfzBytes = await timbreFileStore.readBytesForEntry(entry);
+          if (cancelled) return;
+          if (!sfzBytes) {
+            setSf2StatusNotice({
+              kind: 'error',
+              text: `Arquivo SFZ "${entry.name}" não está mais acessível. Reimporte a pasta.`,
+            });
+            continue;
+          }
+          setSf2StatusNotice({
+            kind: 'info',
+            text: `Carregando samples do SFZ "${entry.name}"...`,
+          });
+          const sfzText = new TextDecoder('utf-8').decode(sfzBytes);
+          const packed = await buildSf2BytesFromSfz({
+            name: entry.name,
+            sfzText,
+            resolveSampleFile: (sampleRelPath) =>
+              timbreFileStore.readCompanionBytes(entry, sampleRelPath),
+          });
+          if (cancelled) return;
+          if (!packed) {
+            setSf2StatusNotice({
+              kind: 'error',
+              text: `SFZ "${entry.name}": nenhum sample (.wav/.flac/.ogg) encontrado na pasta importada. Importe a pasta inteira.`,
+            });
+            continue;
+          }
+          const missNote =
+            packed.missingCount > 0 ? ` (${packed.missingCount} amostra(s) ausente(s))` : '';
+          if (isNativeHost) {
+            setSf2StatusNotice({
+              kind: 'info',
+              text: `Enviando SFZ "${entry.name}" (${packed.regionCount} zonas PCM) para o motor nativo...${missNote}`,
+            });
+            await juceSf2Bridge.ensureUploaded(entry.sf2SourceId, packed.sf2Bytes);
+          } else {
+            const parsed = nordEngine.registerSf2Bytes(entry.sf2SourceId, packed.sf2Bytes);
+            if (parsed) {
+              setSf2StatusNotice({
+                kind: 'ok',
+                text: `SFZ "${entry.name}" carregado (${packed.regionCount} zona(s) PCM real).${missNote}`,
+              });
+            } else {
+              setSf2StatusNotice({
+                kind: 'error',
+                text: `Falha ao montar SFZ "${entry.name}".`,
+              });
+            }
+          }
+          continue;
+        }
+
         const bytes = await timbreFileStore.readBytesForEntry(entry);
         if (cancelled) return;
         if (!bytes) {
           setSf2StatusNotice({
             kind: 'error',
-            text: `Arquivo "${entry.name}" não está mais acessível. Reimporte o arquivo .sf2.`,
+            text: `Arquivo "${entry.name}" não está mais acessível. Reimporte o arquivo .${entry.format}.`,
           });
           continue;
         }
@@ -737,6 +802,24 @@ export default function App() {
             text: `Enviando "${entry.name}" para o motor nativo...`,
           });
           await juceSf2Bridge.ensureUploaded(entry.sf2SourceId, bytes);
+        } else if (entry.format === 'sf3') {
+          setSf2StatusNotice({
+            kind: 'info',
+            text: `Decodificando SF3 (Ogg Vorbis) "${entry.name}"...`,
+          });
+          const parsed = await decodeSf3ToParsedSf2(entry.sf2SourceId, bytes);
+          if (cancelled) return;
+          if (parsed) {
+            setSf2StatusNotice({
+              kind: 'ok',
+              text: `SF3 "${entry.name}" decodificado (${parsed.presets.length} preset(s) PCM real).`,
+            });
+          } else {
+            setSf2StatusNotice({
+              kind: 'error',
+              text: `Falha ao decodificar Ogg Vorbis em "${entry.name}".`,
+            });
+          }
         } else {
           const parsed = nordEngine.registerSf2Bytes(entry.sf2SourceId, bytes);
           if (parsed && !parsed.isCompressedSf3) {
@@ -744,12 +827,24 @@ export default function App() {
               kind: 'ok',
               text: `SF2 "${entry.name}" carregado (${parsed.presets.length} preset(s) PCM).`,
             });
+          } else if (parsed?.isCompressedSf3) {
+            const dec = await decodeSf3ToParsedSf2(entry.sf2SourceId, bytes);
+            if (cancelled) return;
+            setSf2StatusNotice(
+              dec
+                ? {
+                    kind: 'ok',
+                    text: `SF3 "${entry.name}" decodificado (${dec.presets.length} preset(s) PCM real).`,
+                  }
+                : {
+                    kind: 'error',
+                    text: `Falha ao decodificar Ogg Vorbis em "${entry.name}".`,
+                  }
+            );
           } else {
             setSf2StatusNotice({
               kind: 'error',
-              text: parsed?.isCompressedSf3
-                ? `"${entry.name}" é SF3 comprimido (Ogg) — não possui decoder PCM.`
-                : `Falha ao decodificar SF2 "${entry.name}".`,
+              text: `Falha ao decodificar SF2 "${entry.name}".`,
             });
           }
         }
@@ -896,6 +991,56 @@ export default function App() {
       if (!audioActive) {
         await unlockAudio();
       }
+      const pendingNames: string[] = [];
+      if (organ.enabled && (organ.layerA || organ.layerB) && organ.presetName) {
+        pendingNames.push(organ.presetName);
+      }
+      if (piano.enabled) {
+        const pA = resolvePianoLayer(piano, 'A');
+        const pB = resolvePianoLayer(piano, 'B');
+        if (piano.layerA && pA.modelName) pendingNames.push(pA.modelName);
+        if (piano.layerB && pB.modelName) pendingNames.push(pB.modelName);
+      }
+      if (synth.enabled) {
+        const sA = resolveSynthLayer(synth, 'A');
+        const sB = resolveSynthLayer(synth, 'B');
+        const sC = resolveSynthLayer(synth, 'C');
+        if (synth.layerA && sA.samplesMode && sA.presetName) pendingNames.push(sA.presetName);
+        if (synth.layerB && sB.samplesMode && sB.presetName) pendingNames.push(sB.presetName);
+        if (synth.layerC && sC.samplesMode && sC.presetName) pendingNames.push(sC.presetName);
+      }
+      for (const name of pendingNames) {
+        const entry = sf2EntriesByName.get(name);
+        if (entry?.sf2SourceId && !nordEngine.isSf2Loaded(entry.sf2SourceId)) {
+          if (entry.format === 'sfz') {
+            const sfzBytes = await timbreFileStore.readBytesForEntry(entry);
+            if (sfzBytes) {
+              const sfzText = new TextDecoder('utf-8').decode(sfzBytes);
+              const packed = await buildSf2BytesFromSfz({
+                name: entry.name,
+                sfzText,
+                resolveSampleFile: (sampleRelPath) =>
+                  timbreFileStore.readCompanionBytes(entry, sampleRelPath),
+              });
+              if (packed) {
+                nordEngine.registerSf2Bytes(entry.sf2SourceId, packed.sf2Bytes);
+              }
+            }
+          } else {
+            const bytes = await timbreFileStore.readBytesForEntry(entry);
+            if (bytes) {
+              if (entry.format === 'sf3') {
+                await decodeSf3ToParsedSf2(entry.sf2SourceId, bytes);
+              } else {
+                const parsed = nordEngine.registerSf2Bytes(entry.sf2SourceId, bytes);
+                if (parsed?.isCompressedSf3) {
+                  await decodeSf3ToParsedSf2(entry.sf2SourceId, bytes);
+                }
+              }
+            }
+          }
+        }
+      }
       setActiveNotes((prev) => {
         const next = new Set(prev);
         next.add(midi);
@@ -903,7 +1048,7 @@ export default function App() {
       });
       await nordEngine.noteOn(midi, velocity);
     },
-    [isNativeHost, audioActive, unlockAudio]
+    [isNativeHost, audioActive, unlockAudio, organ, piano, synth, sf2EntriesByName]
   );
 
   const handleNoteUp = useCallback(

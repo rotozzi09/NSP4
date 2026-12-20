@@ -114,7 +114,7 @@ export const juceAudioBridge = {
     emitJuceEvent('syncNordState', params),
 };
 
-const MAX_NATIVE_CACHED_SF2 = 6;
+const MAX_NATIVE_CACHED_SF2 = 12;
 const uploadedSf2Lru: string[] = [];
 const pendingNativeIds = new Set<string>();
 const failedSf2Ids = new Set<string>();
