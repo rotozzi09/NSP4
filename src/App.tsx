@@ -15,6 +15,8 @@ import {
 import { nordEngine } from './audio/nordEngine';
 import { decodeSf3ToParsedSf2 } from './audio/sf3Decoder';
 import { buildSf2BytesFromSfz } from './audio/sfzParser';
+import { BayContinuousPads } from './components/BayContinuousPads';
+import { BayDrumPads } from './components/BayDrumPads';
 import { BayEffects } from './components/BayEffects';
 import { BayMaster } from './components/BayMaster';
 import { BayOrgan } from './components/BayOrgan';
@@ -27,8 +29,18 @@ import { PalcoBayId, PalcoHologramCard } from './components/PalcoHologramCard';
 import { PalcoPluginRacks } from './components/PalcoPluginRacks';
 import { MidiLearnContext } from './context/MidiLearnContext';
 import { MIDI_TARGET_META_MAP } from './data/midiTargets';
+import { drumPadsEngine } from './audio/drumPadsEngine';
+import {
+  CHROMATIC_KEYS,
+  cloneDrumPads,
+  CONTINUOUS_PAD_CHARACTERS,
+  createDefaultContinuousPadsState,
+  createDefaultDrumPadsState,
+} from './data/palcoPadsDefaults';
 import { FACTORY_PROGRAMS } from './data/presets';
 import {
+  ContinuousPadsModuleState,
+  DrumPadsModuleState,
   EffectsState,
   LiveAudioConfig,
   LiveMidiConfig,
@@ -449,10 +461,20 @@ export default function App() {
       const raw = window.localStorage.getItem(MIDI_STORAGE_KEY);
       if (!raw) return fallback;
       const parsed = JSON.parse(raw) as Partial<LiveMidiConfig>;
+      let ccMappings = Array.isArray(parsed.ccMappings) ? parsed.ccMappings : fallback.ccMappings;
+      const hasNewPadMappings = ccMappings.some(
+        (m) => m.target.startsWith('drumPads') || m.target.startsWith('contPads')
+      );
+      if (!hasNewPadMappings) {
+        const extra = DEFAULT_NS4_MIDI_MAPPINGS.filter(
+          (m) => m.target.startsWith('drumPads') || m.target.startsWith('contPads')
+        );
+        ccMappings = [...ccMappings, ...extra];
+      }
       return {
         ...fallback,
         ...parsed,
-        ccMappings: Array.isArray(parsed.ccMappings) ? parsed.ccMappings : fallback.ccMappings,
+        ccMappings,
       };
     } catch {
       return fallback;
@@ -647,8 +669,14 @@ export default function App() {
   // Viewport & hardware display states
   const [keybedMode, setKeybedMode] = useState<'73' | '88'>('88');
   const [keybedVisible, setKeybedVisible] = useState(true);
-  const [focusSection, setFocusSection] = useState<FocusSection>('full');
-  const [palcoRedTheme, setPalcoRedTheme] = useState(false);
+  const [focusSection, setFocusSection] = useState<FocusSection>('palco');
+  const [palcoRedTheme, setPalcoRedTheme] = useState(true);
+  const [drumPads, setDrumPads] = useState<DrumPadsModuleState>(() =>
+    createDefaultDrumPadsState()
+  );
+  const [continuousPads, setContinuousPads] = useState<ContinuousPadsModuleState>(() =>
+    createDefaultContinuousPadsState()
+  );
   const [zoom, setZoom] = useState(0.65);
   const [hoveredPalco, setHoveredPalco] = useState<{
     bayId: PalcoBayId;
@@ -656,13 +684,39 @@ export default function App() {
     top: number;
     minViewportTop: number;
     arrowOffsetX: number;
+    snapshot: {
+      programs: NordProgram[];
+      activeProgIdx: number;
+      bankLabel: string;
+      master: MasterState;
+      organ: OrganState;
+      piano: PianoState;
+      synth: SynthState;
+      effects: EffectsState;
+      fxFocus: 'organ' | 'piano' | 'synth';
+      zoneShifts: { org: number; pno: number; syn: number };
+      morph: { wheel: boolean; at: boolean; ped: boolean };
+      liveMode: boolean;
+      scene2: boolean;
+      progView: boolean;
+      soloActive: boolean;
+      hasCopiedSection: boolean;
+      presetLibTarget: PresetLibTarget;
+      importedPianos: ImportedPianoOption[];
+      importedSynthPresets: ImportedSynthOption[];
+      synthChannelTimbres: Record<SynthLayerId, string[]>;
+    };
   } | null>(null);
+  const hoveredPalcoRef = useRef<{ bayId: PalcoBayId } | null>(null);
+  hoveredPalcoRef.current = hoveredPalco;
   const palcoHoverTimerRef = useRef<number | null>(null);
 
   const viewportRef = useRef<HTMLElement>(null);
   const chassisRef = useRef<HTMLDivElement>(null);
   const boundsRef = useRef<HTMLDivElement>(null);
   const scalerRef = useRef<HTMLDivElement>(null);
+  const bottomModulesBoundsRef = useRef<HTMLDivElement>(null);
+  const bottomModulesRef = useRef<HTMLDivElement>(null);
 
   const tapTimesRef = useRef<number[]>([]);
   const pitchDragRef = useRef<{ active: boolean; startX: number }>({
@@ -1657,6 +1711,114 @@ export default function App() {
       else if (target === 'fxCompAmount') setEffects((fx) => ({ ...fx, comp: { ...fx.comp, amount: norm } }));
       else if (target === 'fxReverbOn') setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, enabled: boolVal } }));
       else if (target === 'reverbWet') setEffects((fx) => ({ ...fx, reverb: { ...fx.reverb, dryWet: norm } }));
+      // Drum Pads MIDI targets
+      else if (target === 'drumPadsOn') setDrumPads((prev) => ({ ...prev, on: boolVal }));
+      else if (target === 'drumPadsMasterLevel')
+        setDrumPads((prev) => ({ ...prev, masterLevel: Math.round(norm * 100) }));
+      else if (target === 'drumPadsSelectedLevel')
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) =>
+            p.id === prev.selectedPadId ? { ...p, level: Math.round(norm * 100) } : p
+          ),
+        }));
+      else if (target === 'drumPadsSelectedPitch')
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) =>
+            p.id === prev.selectedPadId ? { ...p, pitch: Math.round(norm * 24 - 12) } : p
+          ),
+        }));
+      else if (target === 'drumPadsSelectedPan')
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) =>
+            p.id === prev.selectedPadId ? { ...p, pan: Math.round(norm * 100 - 50) } : p
+          ),
+        }));
+      else if (target === 'drumPadsSelectedBpm')
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) =>
+            p.id === prev.selectedPadId
+              ? { ...p, loopTempo: Math.max(30, Math.min(500, Math.round(30 + norm * 470))) }
+              : p
+          ),
+        }));
+      else if (target === 'drumPadsSelectedLoop')
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) =>
+            p.id === prev.selectedPadId
+              ? { ...p, loop: boolVal, loopTempo: p.loopTempo ?? 120 }
+              : p
+          ),
+        }));
+      else if (target === 'drumPadsStopLoops' && risingEdge) {
+        drumPadsEngine.stopAllLoops();
+        setDrumPads((prev) => ({
+          ...prev,
+          pads: prev.pads.map((p) => (p.loop ? { ...p, loop: false } : p)),
+        }));
+      } else if (target === 'drumPadsPlayPreset' && risingEdge) {
+        setDrumPads((prev) => {
+          const looping = prev.on && prev.pads.some((p) => p.loop);
+          if (looping) {
+            drumPadsEngine.stopAllLoops();
+            return { ...prev, pads: prev.pads.map((p) => (p.loop ? { ...p, loop: false } : p)) };
+          }
+          const presets = prev.presets ?? [];
+          const activeTarget =
+            prev.activePresetId !== null && prev.activePresetId !== undefined
+              ? presets.find((p) => p.id === prev.activePresetId)
+              : presets.find((p) => p.isSaved);
+          const targetPads = activeTarget ? cloneDrumPads(activeTarget.pads) : cloneDrumPads(prev.pads);
+          const targetMaster = activeTarget ? activeTarget.masterLevel : prev.masterLevel;
+          const loopPads = targetPads.filter((p) => p.loop);
+          if (loopPads.length > 0) {
+            loopPads.forEach((p) => drumPadsEngine.triggerPad(p, targetMaster, true));
+          } else {
+            const fb = targetPads.find((p) => p.id === prev.selectedPadId) ?? targetPads[0];
+            if (fb) drumPadsEngine.triggerPad(fb, targetMaster, true);
+          }
+          return {
+            ...prev,
+            on: true,
+            activePresetId: activeTarget ? activeTarget.id : prev.activePresetId,
+            masterLevel: targetMaster,
+            pads: targetPads,
+          };
+        });
+      }
+      // Continuous Pads MIDI targets
+      else if (target === 'contPadsOn')
+        setContinuousPads((prev) => ({ ...prev, on: boolVal, isPlaying: boolVal ? prev.isPlaying : false }));
+      else if (target === 'contPadsPlay')
+        setContinuousPads((prev) => ({ ...prev, on: boolVal ? true : prev.on, isPlaying: boolVal }));
+      else if (target === 'contPadsHold')
+        setContinuousPads((prev) => ({ ...prev, holdLatch: boolVal }));
+      else if (target === 'contPadsFifth')
+        setContinuousPads((prev) => ({ ...prev, addFifth: boolVal }));
+      else if (target === 'contPadsOctave')
+        setContinuousPads((prev) => ({ ...prev, addOctave: boolVal }));
+      else if (target === 'contPadsLevel')
+        setContinuousPads((prev) => ({ ...prev, level: Math.round(norm * 100) }));
+      else if (target === 'contPadsCutoff')
+        setContinuousPads((prev) => ({ ...prev, cutoff: Number((Math.round((norm * 10) / 0.2) * 0.2).toFixed(1)) }));
+      else if (target === 'contPadsShimmer')
+        setContinuousPads((prev) => ({ ...prev, shimmer: Number((Math.round((norm * 10) / 0.2) * 0.2).toFixed(1)) }));
+      else if (target === 'contPadsCrossfade')
+        setContinuousPads((prev) => ({ ...prev, crossfadeTime: Number((Math.round((1 + norm * 7) / 0.5) * 0.5).toFixed(1)) }));
+      else if (target === 'contPadsKey') {
+        const idx = Math.min(CHROMATIC_KEYS.length - 1, Math.floor(norm * CHROMATIC_KEYS.length));
+        setContinuousPads((prev) => ({ ...prev, selectedKey: CHROMATIC_KEYS[idx] }));
+      } else if (target === 'contPadsCharacter') {
+        const idx = Math.min(
+          CONTINUOUS_PAD_CHARACTERS.length - 1,
+          Math.floor(norm * CONTINUOUS_PAD_CHARACTERS.length)
+        );
+        setContinuousPads((prev) => ({ ...prev, character: CONTINUOUS_PAD_CHARACTERS[idx] }));
+      }
       else if (target === 'panic' && risingEdge) handlePanic();
       else if (target === 'liveMode') setLiveMode(boolVal);
       else if (target === 'scene2') setScene2(boolVal);
@@ -1834,9 +1996,21 @@ export default function App() {
           scaler.style.transformOrigin = 'top left';
           scaler.style.transform = `scale(${clamped})`;
         }
-        const extraH = focusSection === 'palco' ? 110 : 0;
-        bounds.style.width = `${Math.ceil(chassis.offsetWidth * clamped)}px`;
+        const extraH = focusSection === 'palco' ? 28 : 0;
+        const nativeW = chassis.offsetWidth;
+        bounds.style.width = `${Math.ceil(nativeW * clamped)}px`;
         bounds.style.height = `${Math.ceil((chassis.offsetHeight + extraH) * clamped)}px`;
+
+        const bmBounds = bottomModulesBoundsRef.current;
+        const bm = bottomModulesRef.current;
+        if (focusSection === 'palco' && bmBounds && bm) {
+          bm.style.width = `${nativeW}px`;
+          bm.style.transformOrigin = 'top left';
+          bm.style.transform = `scale(${clamped})`;
+          const bmNativeH = bm.offsetHeight;
+          bmBounds.style.width = `${Math.ceil(nativeW * clamped)}px`;
+          bmBounds.style.height = `${Math.ceil(bmNativeH * clamped)}px`;
+        }
       }
     },
     [focusSection]
@@ -1847,11 +2021,21 @@ export default function App() {
     const chassis = chassisRef.current;
     if (!vp || !chassis || !chassis.offsetWidth || !chassis.offsetHeight) return;
     const padX = focusSection === 'palco' ? 44 : 40;
-    const padY = focusSection === 'palco' ? 128 : 40;
-    const totalHeight = focusSection === 'palco' ? chassis.offsetHeight + 110 : chassis.offsetHeight;
+    const bm = bottomModulesRef.current;
+    if (focusSection === 'palco' && bm) {
+      bm.style.width = `${chassis.offsetWidth}px`;
+    }
+    const bmNativeH =
+      focusSection === 'palco' && bm ? bm.offsetHeight + 10 : 0;
+    const padY = focusSection === 'palco' ? 125 : 40;
+    const totalHeight =
+      focusSection === 'palco'
+        ? chassis.offsetHeight + 28 + bmNativeH
+        : chassis.offsetHeight;
     const scaleX = (vp.clientWidth - padX) / chassis.offsetWidth;
     const scaleY = (vp.clientHeight - padY) / totalHeight;
-    applyZoom(Math.min(scaleX, scaleY, 1.0));
+    const minPalcoScale = focusSection === 'palco' ? 0.36 : 0.05;
+    applyZoom(Math.max(minPalcoScale, Math.min(scaleX, scaleY, 1.0)));
   }, [applyZoom, focusSection]);
 
   const focusModuleBySection = useCallback(
@@ -1918,6 +2102,9 @@ export default function App() {
         return;
       }
       cancelPalcoHide();
+      if (hoveredPalcoRef.current?.bayId === bayId) {
+        return;
+      }
       const boundsRect = boundsRef.current.getBoundingClientRect();
       const bayRect = bayEl.getBoundingClientRect();
       const vpRect = viewportRef.current?.getBoundingClientRect();
@@ -1933,9 +2120,62 @@ export default function App() {
       const minViewportTop = vpRect ? vpRect.top - boundsRect.top : -400;
       const arrowOffsetX = Math.max(18, Math.min(cardW - 18, bayCenterX - cardLeft));
 
-      setHoveredPalco({ bayId, left: cardLeft, top: rawTop, minViewportTop, arrowOffsetX });
+      setHoveredPalco({
+        bayId,
+        left: cardLeft,
+        top: rawTop,
+        minViewportTop,
+        arrowOffsetX,
+        snapshot: {
+          programs: JSON.parse(JSON.stringify(programs)),
+          activeProgIdx,
+          bankLabel: BANKS[bankIdx],
+          master: JSON.parse(JSON.stringify(master)),
+          organ: JSON.parse(JSON.stringify(organ)),
+          piano: JSON.parse(JSON.stringify(piano)),
+          synth: JSON.parse(JSON.stringify(synth)),
+          effects: JSON.parse(JSON.stringify(effects)),
+          fxFocus,
+          zoneShifts: { ...zoneShifts },
+          morph: { ...morph },
+          liveMode,
+          scene2,
+          progView,
+          soloActive: Boolean(soloBackup),
+          hasCopiedSection: Boolean(
+            copiedSection && copiedSection.kind === (presetLibTarget ?? fxFocus)
+          ),
+          presetLibTarget,
+          importedPianos,
+          importedSynthPresets,
+          synthChannelTimbres,
+        },
+      });
     },
-    [cancelPalcoHide, focusSection]
+    [
+      cancelPalcoHide,
+      focusSection,
+      programs,
+      activeProgIdx,
+      bankIdx,
+      master,
+      organ,
+      piano,
+      synth,
+      effects,
+      fxFocus,
+      zoneShifts,
+      morph,
+      liveMode,
+      scene2,
+      progView,
+      soloBackup,
+      copiedSection,
+      presetLibTarget,
+      importedPianos,
+      importedSynthPresets,
+      synthChannelTimbres,
+    ]
   );
 
   const handleFocusSection = useCallback(
@@ -2543,28 +2783,26 @@ export default function App() {
               top={hoveredPalco.top}
               minViewportTop={hoveredPalco.minViewportTop}
               arrowOffsetX={hoveredPalco.arrowOffsetX}
-              programs={programs}
-              activeProgIdx={activeProgIdx}
-              bankLabel={BANKS[bankIdx]}
-              master={master}
-              organ={organ}
-              piano={piano}
-              synth={synth}
-              effects={effects}
-              fxFocus={fxFocus}
-              zoneShifts={zoneShifts}
-              morph={morph}
-              liveMode={liveMode}
-              scene2={scene2}
-              progView={progView}
-              soloActive={Boolean(soloBackup)}
-              hasCopiedSection={Boolean(
-                copiedSection && copiedSection.kind === (presetLibTarget ?? fxFocus)
-              )}
-              presetLibTarget={presetLibTarget}
-              importedPianos={importedPianos}
-              importedSynthPresets={importedSynthPresets}
-              synthChannelTimbres={synthChannelTimbres}
+              programs={hoveredPalco.snapshot.programs}
+              activeProgIdx={hoveredPalco.snapshot.activeProgIdx}
+              bankLabel={hoveredPalco.snapshot.bankLabel}
+              master={hoveredPalco.snapshot.master}
+              organ={hoveredPalco.snapshot.organ}
+              piano={hoveredPalco.snapshot.piano}
+              synth={hoveredPalco.snapshot.synth}
+              effects={hoveredPalco.snapshot.effects}
+              fxFocus={hoveredPalco.snapshot.fxFocus}
+              zoneShifts={hoveredPalco.snapshot.zoneShifts}
+              morph={hoveredPalco.snapshot.morph}
+              liveMode={hoveredPalco.snapshot.liveMode}
+              scene2={hoveredPalco.snapshot.scene2}
+              progView={hoveredPalco.snapshot.progView}
+              soloActive={hoveredPalco.snapshot.soloActive}
+              hasCopiedSection={hoveredPalco.snapshot.hasCopiedSection}
+              presetLibTarget={hoveredPalco.snapshot.presetLibTarget}
+              importedPianos={hoveredPalco.snapshot.importedPianos}
+              importedSynthPresets={hoveredPalco.snapshot.importedSynthPresets}
+              synthChannelTimbres={hoveredPalco.snapshot.synthChannelTimbres}
               onMouseEnter={cancelPalcoHide}
               onMouseLeave={schedulePalcoHide}
               onOpenSection={() => {
@@ -2574,6 +2812,26 @@ export default function App() {
             />
           )}
         </div>
+
+        {focusSection === 'palco' && (
+          <div className="palco-bottom-modules-bounds" ref={bottomModulesBoundsRef}>
+            <div
+              className={`palco-bottom-modules ${palcoRedTheme ? 'palco-red' : ''}`}
+              ref={bottomModulesRef}
+              role="region"
+              aria-label="Módulos Drum Pads e Pads Contínuos"
+            >
+              <BayDrumPads
+                state={drumPads}
+                onChange={setDrumPads}
+              />
+              <BayContinuousPads
+                state={continuousPads}
+                onChange={setContinuousPads}
+              />
+            </div>
+          </div>
+        )}
       </main>
 
       <MenuModal

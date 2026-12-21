@@ -89,15 +89,15 @@ inline const std::vector<FactoryProgram>& getFactoryPrograms() {
     static const std::vector<FactoryProgram> list = {
         {
             "A:11", "B3 Soulful",
-            true, 0.86f, OrganModel::B3, {8, 8, 8, 0, 0, 0, 0, 0, 4}, OrganPercussion::Third, true, RotarySpeed::Fast, 0.24f,
+            false, 0.86f, OrganModel::B3, {8, 8, 8, 0, 0, 0, 0, 0, 4}, OrganPercussion::Third, false, RotarySpeed::Fast, 0.24f,
             false, 0.72f, PianoCategory::Grand, "White Grand", 0.55f, true,
             false, 0.65f, SynthWave::WarmPad, 0.62f, 0.14f, 0.25f, 0.08f, 0.45f, 0.45f, 0.35f, false, ArpMode::Up,
             false, Mod1Type::Trem, 0.42f, 0.35f,
             false, Mod2Type::Chorus, 0.32f, 0.40f,
-            true, AmpModel::Rotary, 0.28f,
+            false, AmpModel::Rotary, 0.28f,
             false, 340.0f, 0.30f, 0.18f, true,
-            true, 0.28f,
-            true, ReverbType::Stage, 0.28f
+            false, 0.28f,
+            false, ReverbType::Stage, 0.28f
         },
         {
             "A:12", "Royal Grand 3D",

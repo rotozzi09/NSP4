@@ -1,0 +1,19 @@
+Construa o módulo **PADS CONTÍNUOS** (Continuous Pads / Worship Pads) em React + TypeScript + Tailwind CSS com motor de áudio Web Audio API em tempo real, seguindo exatamente as especificações abaixo.
+
+### 1. Estrutura de Estado (TypeScript)
+```ts
+export interface ContinuousPadsModuleState {
+  on: boolean;                    // Padrão: false (ligado/desligado no cabeçalho)
+  fxFocus: boolean;               // Padrão: false (foco de efeitos no cabeçalho)
+  timbreId: string;               // Padrão: '' (ID do sample/timbre selecionado na pasta 'pads')
+  level: number;                  // 0..100 (Padrão: 52)
+  selectedKey: string;            // 'C' | 'C#' | 'D' | 'D#' | 'E' | 'F' | 'F#' | 'G' | 'G#' | 'A' | 'A#' | 'B' (Padrão: 'C')
+  isPlaying: boolean;             // Padrão: false
+  holdLatch: boolean;             // Padrão: true (reservado para latch)
+  character: 'CUSTOM .WAV' | 'WARM' | 'AIRY' | 'SHIMMER' | 'SUB OCT'; // Padrão: 'CUSTOM .WAV'
+  cutoff: number;                 // 0..10, passo 0.2 (Padrão: 4.5)
+  shimmer: number;                // 0..10, passo 0.2 (Padrão: 3.2)
+  crossfadeTime: number;          // 1..8 segundos, passo 0.5 (Padrão: 3.0)
+  addFifth: boolean;              // Padrão: true (+5TH)
+  addOctave: boolean;             // Padrão: false (+OCT)
+}

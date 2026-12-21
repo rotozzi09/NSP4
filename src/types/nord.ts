@@ -362,7 +362,27 @@ export type MidiTargetParam =
   | 'fxReverbType'
   | 'fxReverbChorale'
   | 'reverbWet'
-  | 'fxReverbOn';
+  | 'fxReverbOn'
+  | 'drumPadsOn'
+  | 'drumPadsMasterLevel'
+  | 'drumPadsSelectedLevel'
+  | 'drumPadsSelectedPitch'
+  | 'drumPadsSelectedPan'
+  | 'drumPadsSelectedBpm'
+  | 'drumPadsSelectedLoop'
+  | 'drumPadsStopLoops'
+  | 'drumPadsPlayPreset'
+  | 'contPadsOn'
+  | 'contPadsPlay'
+  | 'contPadsHold'
+  | 'contPadsFifth'
+  | 'contPadsOctave'
+  | 'contPadsLevel'
+  | 'contPadsCutoff'
+  | 'contPadsShimmer'
+  | 'contPadsCrossfade'
+  | 'contPadsKey'
+  | 'contPadsCharacter';
 
 export interface MidiControllerMapping {
   id: string;
@@ -422,3 +442,79 @@ export interface RestoreArchiveData {
   entries: RestoreEntry[];
 }
 
+export type DrumPadSynthVoice =
+  | 'kick'
+  | 'snare'
+  | 'rim'
+  | 'clap'
+  | 'chh'
+  | 'ohh'
+  | 'tamb'
+  | 'shaker'
+  | 'lowtom'
+  | 'midtom'
+  | 'hitom'
+  | 'cowbell'
+  | 'crash'
+  | 'ride'
+  | 'fxhit'
+  | 'subdrop';
+
+export interface DrumPadSlot {
+  id: number; // 0..15 (exibido como 1..16)
+  name: string; // Ex.: 'Pad 1'..'Pad 16'
+  shortCode: string; // Ex.: 'P1'..'P16'
+  keyBind: string; // '1'..'9', '0', 'Q', 'W', 'E', 'R', 'T', 'Y'
+  midiNote: number; // Nota MIDI padrão do pad
+  colorHex: string; // Cor individual do pad
+  colorName: string; // Nome da cor em PT-BR
+  timbreId?: string; // ID opcional do sample (.wav) da pasta 'drums'
+  customFileName?: string; // Nome do arquivo customizado (exibido sem extensão)
+  synthVoice: DrumPadSynthVoice;
+  level: number; // 0..100
+  pitch: number; // -12..+12 semitons
+  pan: number; // -50..+50
+  loop: boolean; // Loop rítmico por BPM
+  loopTempo?: number; // 30..500 BPM (padrão: 120)
+}
+
+export interface DrumPadPreset {
+  id: number; // 0..7 (exibido como 1..8)
+  name: string; // 'Preset 1'..'Preset 8'
+  isSaved: boolean; // Padrão: false
+  masterLevel: number; // 0..100 (padrão: 85)
+  pads: DrumPadSlot[]; // Snapshot completo dos 16 pads
+}
+
+export interface DrumPadsModuleState {
+  on: boolean;
+  fxFocus: boolean; // Padrão: false
+  masterLevel: number; // 0..100 (padrão: 85)
+  selectedPadId: number; // Padrão: 0
+  activePresetId?: number | null; // Padrão: null
+  presets?: DrumPadPreset[]; // Array com 8 presets
+  pads: DrumPadSlot[]; // 16 pads padrão
+}
+
+export type ContinuousPadsCharacter =
+  | 'CUSTOM .WAV'
+  | 'WARM'
+  | 'AIRY'
+  | 'SHIMMER'
+  | 'SUB OCT';
+
+export interface ContinuousPadsModuleState {
+  on: boolean; // Padrão: false (ligado/desligado no cabeçalho)
+  fxFocus: boolean; // Padrão: false (foco de efeitos no cabeçalho)
+  timbreId: string; // Padrão: '' (ID do sample/timbre selecionado na pasta 'pads')
+  level: number; // 0..100 (Padrão: 52)
+  selectedKey: string; // 'C' | 'C#' | 'D' | 'D#' | 'E' | 'F' | 'F#' | 'G' | 'G#' | 'A' | 'A#' | 'B' (Padrão: 'C')
+  isPlaying: boolean; // Padrão: false
+  holdLatch: boolean; // Padrão: true (reservado para latch)
+  character: ContinuousPadsCharacter; // Padrão: 'CUSTOM .WAV'
+  cutoff: number; // 0..10, passo 0.2 (Padrão: 4.5)
+  shimmer: number; // 0..10, passo 0.2 (Padrão: 3.2)
+  crossfadeTime: number; // 1..8 segundos, passo 0.5 (Padrão: 3.0)
+  addFifth: boolean; // Padrão: true (+5TH)
+  addOctave: boolean; // Padrão: false (+OCT)
+}

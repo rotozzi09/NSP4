@@ -223,12 +223,12 @@ body,
 .viewport.palco-mode {
   background: radial-gradient(circle at 50% 28%, #1f242d 0%, #080a0e 80%, #040507 100%) !important;
   background-image: radial-gradient(circle at 50% 28%, #1f242d 0%, #080a0e 80%, #040507 100%) !important;
-  padding: 8px 18px 18px !important;
+  padding: 6px 14px 8px !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: center !important;
   justify-content: flex-start !important;
-  gap: 16px !important;
+  gap: 8px !important;
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -246,7 +246,7 @@ body,
 
 .stage-bounds.on-palco-stand {
   transform: none;
-  margin: auto !important;
+  margin: auto auto 0 !important;
 }
 
 .stage-stand-structure {
@@ -254,7 +254,7 @@ body,
   top: 94%;
   left: 0;
   width: 100%;
-  height: 150px;
+  height: 76px;
   pointer-events: none;
   z-index: -1;
 }
@@ -272,11 +272,11 @@ body,
 
 .stand-leg {
   position: absolute;
-  top: 18px;
-  width: 30px;
-  height: 126px;
+  top: 16px;
+  width: 28px;
+  height: 58px;
   background: linear-gradient(90deg, #16191f 0%, #2e333d 50%, #111317 100%);
-  box-shadow: 6px 18px 30px rgba(0, 0, 0, 0.85);
+  box-shadow: 6px 12px 20px rgba(0, 0, 0, 0.85);
   border-radius: 4px;
 }
 
@@ -294,11 +294,11 @@ body,
 
 .stand-shadow {
   position: absolute;
-  top: 112px;
+  top: 52px;
   left: 6%;
   width: 88%;
-  height: 52px;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.45) 45%, transparent 75%);
+  height: 28px;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.4) 45%, transparent 75%);
 }
 
 /* Palco Chassis 3D & Module Hover Lift Presentation (No red chassis, only modules + stand) */
@@ -428,9 +428,17 @@ body,
   align-items: stretch;
 }
 
+.palco-holo-preview-scale * {
+  pointer-events: none !important;
+  transition: none !important;
+  animation: none !important;
+  transform: none;
+}
+
 .palco-holo-preview-scale .bay {
   box-shadow: none !important;
   cursor: default !important;
+  transform: none !important;
 }
 
 .palco-holo-info {
@@ -1513,6 +1521,8 @@ body,
   flex-direction: column;
   align-items: center;
   position: relative;
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 .knob-dial-area {
@@ -3023,5 +3033,738 @@ body,
 
 .midi-learn-banner .ml-btn.danger:hover {
   background: #7f1d1d;
+}
+
+/* ==========================================================================
+   Palco Linear Bottom Modules (DRUM PADS | PADS CONTÍNUOS — Side by Side)
+   Clean, decluttered Nord Stage 4 hardware aesthetic
+   ========================================================================== */
+.palco-bottom-modules-bounds {
+  position: relative;
+  flex-shrink: 0;
+  margin: 0 auto;
+  z-index: 8;
+}
+
+.palco-bottom-modules {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 4px;
+  box-sizing: border-box;
+  margin: 0 !important;
+  padding: 6px 8px 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  box-shadow: 0 28px 48px -12px rgba(0, 0, 0, 0.92);
+  flex-shrink: 0;
+  z-index: 8;
+}
+
+.palco-bottom-modules.palco-red {
+  background-image: linear-gradient(180deg, #b8161f 0%, #9b0f17 16%, #880b12 82%, #6d070c 100%) !important;
+  box-shadow:
+    0 0 0 5px #8b0c13,
+    0 0 0 6px #4a0408,
+    inset 0 1px 0 rgba(255, 195, 200, 0.25),
+    0 28px 48px -12px rgba(0, 0, 0, 0.92);
+}
+
+.palco-ext-bay {
+  min-width: 0;
+  height: auto !important;
+  background: linear-gradient(180deg, #24272c 0%, #1c1e23 52%, #15171b 100%);
+  border: none;
+  border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  will-change: transform, opacity;
+  transform: translateZ(0);
+  contain: layout style;
+  transition: opacity 0.2s ease, box-shadow 0.16s ease-out;
+}
+
+.palco-bottom-modules .drum-grid-linear,
+.palco-bottom-modules .cont-left-col {
+  border-radius: 5px;
+  padding: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.palco-bottom-modules.palco-red .palco-ext-bay {
+  background: transparent;
+  box-shadow: none;
+}
+
+.palco-bottom-modules.palco-red .drum-grid-linear,
+.palco-bottom-modules.palco-red .cont-left-col {
+  background: linear-gradient(180deg, #24272c 0%, #1c1e23 52%, #15171b 100%);
+  border-color: rgba(0, 0, 0, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 2px 6px rgba(38, 3, 6, 0.45);
+}
+
+.palco-bottom-modules.palco-red .drum-side-panel,
+.palco-bottom-modules.palco-red .cont-right-col {
+  border-left-color: rgba(255, 220, 225, 0.22);
+}
+
+.palco-ext-bay.is-off {
+  opacity: 0.72;
+}
+
+.bay-header.has-notch > .palco-ext-on-slot {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  margin-left: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+
+.bay-header.has-notch > .drum-on-slot {
+  right: calc(33.33% + 14px);
+}
+
+.bay-header.has-notch > .cont-on-slot {
+  right: calc(39.7% + 14px);
+}
+
+.bay-header.has-notch > .palco-ext-notch-right {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+}
+
+.palco-ext-content {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 20px;
+  padding: 14px 18px;
+  flex: 1;
+  min-width: 0;
+}
+
+.palco-ext-bay .bay-header {
+  height: 44px;
+}
+
+.palco-ext-bay .bay-header-title .h-main {
+  font-size: 20px;
+  letter-spacing: 0.09em;
+}
+
+/* Readable silkscreen legends matching scaled Nord Stage 4 hardware */
+.palco-ext-bay .lbl {
+  font-size: 16px;
+  letter-spacing: 0.05em;
+}
+
+.palco-ext-bay .lbl-xs {
+  font-size: 14.5px;
+}
+
+.palco-ext-bay .bay-header .lbl-dark {
+  font-size: 14px;
+}
+
+/* ---------- DRUM PADS ---------- */
+.drum-content {
+  display: grid;
+  grid-template-columns: minmax(450px, 0.48fr) minmax(0, 1.52fr);
+  gap: 22px;
+  align-items: center;
+}
+
+.drum-grid-linear {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(4, 1fr);
+  gap: 7px;
+  min-width: 0;
+}
+
+.hw-drum-pad {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 60px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #272a30 0%, #17191e 100%);
+  border: 1px solid #090a0d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #e5e7eb;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: transform 0.06s ease, box-shadow 0.08s ease, border-color 0.1s ease;
+}
+
+.hw-drum-pad:hover {
+  border-color: var(--pad-color);
+}
+
+.hw-drum-pad.selected {
+  border-color: var(--pad-color);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--pad-color) 24%, #252931) 0%,
+    #181b21 100%
+  );
+  box-shadow: 0 0 0 1px var(--pad-color);
+}
+
+.hw-drum-pad.hit {
+  transform: scale(0.96);
+  background: var(--pad-color);
+  color: #0b0c0f;
+  box-shadow: 0 0 14px var(--pad-color);
+}
+
+.hw-drum-pad-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--pad-color);
+}
+
+.hw-drum-pad-mid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 16.5px;
+  font-weight: 800;
+  line-height: 1.05;
+}
+
+.hw-drum-pad-key {
+  font-size: 14px;
+  font-weight: 700;
+  opacity: 0.88;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.hw-drum-pad-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hw-drum-pad-voice {
+  font-size: 13.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.98;
+  line-height: 1.05;
+}
+
+.hw-drum-loop-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+}
+
+.hw-drum-pad.looping .hw-drum-loop-dot {
+  animation: drumLoopPulse 0.7s infinite alternate;
+}
+
+@keyframes drumLoopPulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+.drum-side-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding-left: 20px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  min-width: 0;
+  height: 100%;
+}
+
+.drum-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-width: 0;
+  flex: 1;
+}
+
+.drum-info-stack {
+  flex: 0 1 315px;
+  max-width: 340px;
+  min-width: 245px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drum-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drum-inline-row.space-between {
+  justify-content: space-between;
+}
+
+.drum-loop-row {
+  gap: 14px;
+}
+
+.palco-knobs-pair {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  color: #f8fafc;
+  flex-shrink: 0;
+}
+
+.drum-bpm-knob-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.palco-faders-pair {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  flex-shrink: 0;
+}
+
+.drum-fader-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 56px;
+  flex-shrink: 0;
+}
+
+.drum-fader-col .fader-strip {
+  transform: scale(1.48);
+  transform-origin: center center;
+  margin: 28px 10px 30px;
+}
+
+.drum-fader-col .fader-track {
+  height: 106px;
+}
+
+.drum-fader-col .led-ladder {
+  height: 102px;
+}
+
+.drum-presets-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.drum-presets-linear {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 7px;
+  flex: 1;
+}
+
+.hw-preset-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 44px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #282b31 0%, #17191e 100%);
+  border: 1px solid #0b0c0e;
+  color: #f1f5f9;
+  font-size: 16.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.hw-preset-chip.active {
+  border-color: #ef4444;
+  background: linear-gradient(180deg, #5c191e 0%, #2a0b0e 100%);
+  color: #fff;
+}
+
+.preset-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.preset-dot.saved {
+  background: #22c55e;
+}
+
+.preset-dot.active {
+  background: #ef4444;
+  box-shadow: 0 0 4px #ef4444;
+}
+
+/* ---------- CONTINUOUS PADS ---------- */
+.cont-content {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.42fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.cont-left-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  height: 100%;
+}
+
+.cont-keys-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+}
+
+.hw-key-btn {
+  height: 78px;
+  border-radius: 5px;
+  font-size: 21px;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid #090a0d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.hw-key-btn.natural {
+  background: linear-gradient(180deg, #2e3239 0%, #1a1c21 100%);
+  color: #f8fafc;
+}
+
+.hw-key-btn.sharp {
+  background: linear-gradient(180deg, #181a1e 0%, #0c0d10 100%);
+  color: #f1f5f9;
+}
+
+.hw-key-btn.selected {
+  border-color: #ef4444;
+  background: linear-gradient(180deg, #6e1a20 0%, #320b0e 100%);
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
+}
+
+.cont-transport-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.hw-play-btn {
+  flex: 1.25 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 50px;
+  padding: 0 14px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #282b31 0%, #17191e 100%);
+  border: 1px solid #090a0d;
+  color: #f8fafc;
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.hw-play-btn.playing {
+  background: linear-gradient(180deg, #166534 0%, #0f3f21 100%);
+  border-color: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);
+}
+
+.palco-flag-btn {
+  flex: 1 1 0%;
+  height: 50px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #26292f 0%, #16181c 100%);
+  border: 1px solid #090a0d;
+  color: #e2e8f0;
+  font-size: 15.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.palco-flag-btn.active.amber {
+  background: linear-gradient(180deg, #92400e 0%, #451a03 100%);
+  border-color: #f59e0b;
+  color: #fef3c7;
+}
+
+.palco-flag-btn.active.red {
+  background: linear-gradient(180deg, #991b1b 0%, #450a0a 100%);
+  border-color: #ef4444;
+  color: #fee2e2;
+}
+
+.cont-right-col {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding-left: 20px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  min-width: 0;
+  height: 100%;
+}
+
+.cont-char-stack {
+  flex: 0 1 175px;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cont-key-readout {
+  font-size: 22px;
+  color: #9bd0fc;
+  text-shadow: 0 0 6px rgba(155, 208, 252, 0.35);
+}
+
+.cont-knobs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #f8fafc;
+  flex-shrink: 0;
+}
+
+.palco-ext-bay .knob-wrap {
+  transform: scale(1.56);
+  transform-origin: center center;
+  margin: 18px 16px;
+}
+
+/* ---------- Shared Mini OLED & Controls (Nord Stage 4 Hardware Palette) ---------- */
+.palco-oled-screen {
+  background: #05070a;
+  border: 2px solid #171a1e;
+  border-radius: 3px;
+  box-shadow:
+    inset 0 2px 8px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.14);
+  padding: 8px 10px;
+  font-family: var(--font-oled);
+  color: var(--oled-fg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.palco-oled-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14.5px;
+  color: #d0e7fb;
+  min-width: 0;
+}
+
+.palco-oled-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 16.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palco-oled-id strong {
+  color: #9bd0fc;
+}
+
+.palco-color-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.palco-oled-main {
+  font-size: 19.5px;
+  font-weight: 800;
+  color: #f0f7ff;
+  text-shadow: 0 0 6px rgba(170, 215, 255, 0.35);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palco-oled-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14.5px;
+  color: #d0e7fb;
+}
+
+.palco-loop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #282b31 0%, #17191e 100%);
+  border: 1px solid #0b0c0e;
+  color: #f1f5f9;
+  font-size: 15.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.palco-loop-toggle.active {
+  border-color: #22c55e;
+  color: #dcfce7;
+}
+
+.drum-bpm-stepper {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.palco-hw-select {
+  flex: 1 1 240px;
+  max-width: 295px;
+  min-width: 145px;
+  height: 42px;
+  padding: 0 10px;
+  border-radius: 4px;
+  background: #080a0e;
+  border: 1.5px solid #1e232a;
+  color: #d0e7fb;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.palco-bpm-input {
+  width: 78px;
+  height: 30px;
+  padding: 0 6px;
+  text-align: center;
+  border-radius: 4px;
+  background: #05070a;
+  border: 1.5px solid #171a1e;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.9);
+  color: #d0e7fb;
+  font-size: 16px;
+  font-weight: 800;
+  font-family: var(--font-oled);
+}
+
+.palco-mini-hw-btn {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #2a2d33 0%, #181a1f 100%);
+  border: 1px solid #0b0c0e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.palco-mini-hw-btn:hover {
+  background: linear-gradient(180deg, #383c44 0%, #21242b 100%);
+  color: #ffffff;
+}
+
+.palco-mini-hw-btn.danger {
+  background: linear-gradient(180deg, #8b1e24 0%, #5c1015 100%);
+  color: #fecaca;
+}
+
+.palco-mini-hw-btn.save-btn {
+  background: linear-gradient(180deg, #991b1b 0%, #6b1111 100%);
+  color: #ffffff;
+}
+
+.palco-mini-hw-btn.play-preset-btn {
+  background: linear-gradient(180deg, #1f5132 0%, #12331f 100%);
+  border-color: #22c55e;
+  color: #dcfce7;
+}
+
+.palco-mini-hw-btn.play-preset-btn:hover {
+  background: linear-gradient(180deg, #276840 0%, #174128 100%);
+  color: #ffffff;
+}
+
+.palco-mini-hw-btn.play-preset-btn.playing {
+  background: linear-gradient(180deg, #991b1b 0%, #5c1015 100%);
+  border-color: #f87171;
+  color: #fee2e2;
+}
+
+.palco-oled-screen.mini-line {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  min-height: 42px;
+  max-width: 430px;
+}
+
+.palco-oled-inline-stats {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #d0e7fb;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 

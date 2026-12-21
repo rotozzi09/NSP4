@@ -14,7 +14,7 @@ struct LiveParamsSnapshot {
     float bpm = 112.0f;
 
     // Organ
-    bool organOn = true;
+    bool organOn = false;
     bool organHasSample = false;
     float organLevel = 0.86f;
     int organModel = 0;
@@ -23,7 +23,7 @@ struct LiveParamsSnapshot {
     bool percSoft = false;
     bool percFast = true;
     int organVibrato = 0; // 0=off, 1..6=V1,V2,V3,C1,C2,C3
-    bool rotaryOn = true;
+    bool rotaryOn = false;
     int rotarySpeed = 2; // 0=stop, 1=slow, 2=fast
     float rotaryDrive = 0.24f;
 
@@ -80,7 +80,7 @@ struct LiveParamsSnapshot {
     float mod2Rate = 0.32f;
     float mod2Amt = 0.40f;
 
-    bool ampOn = true;
+    bool ampOn = false;
     int ampModel = 3; // 0=SMALL, 1=JC, 2=TWIN, 3=ROTARY, 4=LP, 5=HP
     float ampDrive = 0.25f;
     float ampBass = 0.5f;
@@ -96,11 +96,11 @@ struct LiveParamsSnapshot {
     int delayFilter = 0; // 0=off, 1=hp, 2=lp, 3=bp
     bool delayAnalog = false;
 
-    bool compOn = true;
+    bool compOn = false;
     float compAmt = 0.28f;
     bool compFast = false;
 
-    bool reverbOn = true;
+    bool reverbOn = false;
     int reverbType = 3; // 0=ROOM, 1=BOOTH, 2=SPRING, 3=STAGE, 4=HALL, 5=CATH
     float reverbWet = 0.28f;
     bool reverbBright = true;

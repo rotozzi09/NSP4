@@ -358,7 +358,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
 
     // Organ
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("organOn", 1), "Organ On", true));
+        juce::ParameterID("organOn", 1), "Organ On", false));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("organLevel", 1), "Organ Level", 0.0f, 1.0f, 0.86f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -366,7 +366,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID("percussion", 1), "Organ Percussion", 0, 2, 2));
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("rotaryOn", 1), "Rotary On", true));
+        juce::ParameterID("rotaryOn", 1), "Rotary On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID("rotarySpeed", 1), "Rotary Speed", 0, 2, 2));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -436,7 +436,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
         juce::ParameterID("mod2Amt", 1), "Mod 2 Amount", 0.0f, 1.0f, 0.40f));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("ampOn", 1), "Amp Sim On", true));
+        juce::ParameterID("ampOn", 1), "Amp Sim On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID("ampModel", 1), "Amp Model", 0, 5, 3));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -454,12 +454,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
         juce::ParameterID("delayPingPong", 1), "Delay PingPong", true));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("compOn", 1), "Compressor On", true));
+        juce::ParameterID("compOn", 1), "Compressor On", false));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("compAmt", 1), "Compressor Amount", 0.0f, 1.0f, 0.28f));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID("reverbOn", 1), "Reverb On", true));
+        juce::ParameterID("reverbOn", 1), "Reverb On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID("reverbType", 1), "Reverb Type", 0, 5, 3));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(

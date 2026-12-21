@@ -3,7 +3,7 @@ import { MidiTargetParam } from '../types/nord';
 export interface MidiTargetMeta {
   target: MidiTargetParam;
   label: string;
-  section: 'Master' | 'Organ' | 'Piano' | 'Program' | 'Synth' | 'Effects';
+  section: 'Master' | 'Organ' | 'Piano' | 'Program' | 'Synth' | 'Effects' | 'Drum Pads' | 'Pads Contínuos';
   kind: 'continuous' | 'toggle' | 'step' | 'trigger';
 }
 
@@ -185,6 +185,30 @@ export const MIDI_TARGET_CATALOG: MidiTargetMeta[] = [
   { target: 'fxReverbChorale', label: 'Reverb Chorale', section: 'Effects', kind: 'toggle' },
   { target: 'reverbWet', label: 'Reverb Dry/Wet', section: 'Effects', kind: 'continuous' },
   { target: 'fxReverbOn', label: 'Reverb On/Off', section: 'Effects', kind: 'toggle' },
+
+  // Drum Pads
+  { target: 'drumPadsOn', label: 'Drum Pads On/Off', section: 'Drum Pads', kind: 'toggle' },
+  { target: 'drumPadsMasterLevel', label: 'Drum Pads Master Level', section: 'Drum Pads', kind: 'continuous' },
+  { target: 'drumPadsSelectedLevel', label: 'Drum Pad Level', section: 'Drum Pads', kind: 'continuous' },
+  { target: 'drumPadsSelectedPitch', label: 'Drum Pad Pitch', section: 'Drum Pads', kind: 'continuous' },
+  { target: 'drumPadsSelectedPan', label: 'Drum Pad Pan', section: 'Drum Pads', kind: 'continuous' },
+  { target: 'drumPadsSelectedBpm', label: 'Drum Pad Loop BPM', section: 'Drum Pads', kind: 'continuous' },
+  { target: 'drumPadsSelectedLoop', label: 'Drum Pad Loop On/Off', section: 'Drum Pads', kind: 'toggle' },
+  { target: 'drumPadsStopLoops', label: 'Drum Pads Stop All Loops', section: 'Drum Pads', kind: 'trigger' },
+  { target: 'drumPadsPlayPreset', label: 'Drum Pads Play/Stop Preset', section: 'Drum Pads', kind: 'trigger' },
+
+  // Pads Contínuos
+  { target: 'contPadsOn', label: 'Pads Contínuos On/Off', section: 'Pads Contínuos', kind: 'toggle' },
+  { target: 'contPadsPlay', label: 'Pads Contínuos Play/Stop', section: 'Pads Contínuos', kind: 'toggle' },
+  { target: 'contPadsHold', label: 'Pads Contínuos Hold/Latch', section: 'Pads Contínuos', kind: 'toggle' },
+  { target: 'contPadsFifth', label: 'Pads Contínuos +5TH', section: 'Pads Contínuos', kind: 'toggle' },
+  { target: 'contPadsOctave', label: 'Pads Contínuos +OCT', section: 'Pads Contínuos', kind: 'toggle' },
+  { target: 'contPadsLevel', label: 'Pads Contínuos Level', section: 'Pads Contínuos', kind: 'continuous' },
+  { target: 'contPadsCutoff', label: 'Pads Contínuos Cutoff', section: 'Pads Contínuos', kind: 'continuous' },
+  { target: 'contPadsShimmer', label: 'Pads Contínuos Shimmer', section: 'Pads Contínuos', kind: 'continuous' },
+  { target: 'contPadsCrossfade', label: 'Pads Contínuos Crossfade', section: 'Pads Contínuos', kind: 'continuous' },
+  { target: 'contPadsKey', label: 'Pads Contínuos Tom (Key)', section: 'Pads Contínuos', kind: 'step' },
+  { target: 'contPadsCharacter', label: 'Pads Contínuos Character', section: 'Pads Contínuos', kind: 'step' },
 ];
 
 export const MIDI_TARGET_META_MAP: Record<MidiTargetParam, MidiTargetMeta> =
