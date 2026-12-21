@@ -20,6 +20,9 @@ struct LiveParamsSnapshot {
     int organModel = 0;
     std::array<float, 9> drawbars { 8.f, 8.f, 8.f, 0.f, 0.f, 0.f, 0.f, 0.f, 4.f };
     int percussion = 2; // 0=off, 1=2nd, 2=3rd
+    bool percSoft = false;
+    bool percFast = true;
+    int organVibrato = 0; // 0=off, 1..6=V1,V2,V3,C1,C2,C3
     bool rotaryOn = true;
     int rotarySpeed = 2; // 0=stop, 1=slow, 2=fast
     float rotaryDrive = 0.24f;
@@ -35,6 +38,7 @@ struct LiveParamsSnapshot {
     float pianoLevelB = 0.72f;
     int pianoCat = 0;
     float pianoBright = 0.55f;
+    int pianoTouch = 1; // 0=heavy, 1=medium, 2=light
     bool stringRes = true;
     bool pianoSoftRelease = false;
 
@@ -54,6 +58,8 @@ struct LiveParamsSnapshot {
     bool synthSamplesB = false;
     bool synthSamplesC = false;
     int synthWave = 0;
+    bool synthFilterOn = true;
+    int synthFilterType = 0; // 0=lp12, 1=lp24, 2=hp, 3=bp
     float cutoff = 0.65f;
     float resonance = 0.16f;
     float filterEnv = 0.35f;
@@ -65,31 +71,39 @@ struct LiveParamsSnapshot {
 
     // Effects
     bool mod1On = false;
-    int mod1Type = 1;
+    int mod1Type = 1; // 0=RM, 1=TREM, 2=A-PAN, 3=A-WAH, 4=WAH, 5=PUMP
     float mod1Rate = 0.42f;
     float mod1Amt = 0.35f;
 
     bool mod2On = false;
-    int mod2Type = 0;
+    int mod2Type = 0; // 0=CHOR, 1=FLANG, 2=PHAS, 3=VIBE, 4=ENS, 5=SPIN
     float mod2Rate = 0.32f;
     float mod2Amt = 0.40f;
 
     bool ampOn = true;
-    int ampModel = 3;
+    int ampModel = 3; // 0=SMALL, 1=JC, 2=TWIN, 3=ROTARY, 4=LP, 5=HP
     float ampDrive = 0.25f;
+    float ampBass = 0.5f;
+    float ampMid = 0.5f;
+    float ampTreble = 0.5f;
+    float ampMidFreq = 0.5f;
 
     bool delayOn = false;
     float delayMs = 340.0f;
     float delayFb = 0.30f;
     float delayWet = 0.22f;
     bool delayPingPong = true;
+    int delayFilter = 0; // 0=off, 1=hp, 2=lp, 3=bp
+    bool delayAnalog = false;
 
     bool compOn = true;
     float compAmt = 0.28f;
+    bool compFast = false;
 
     bool reverbOn = true;
-    int reverbType = 3;
+    int reverbType = 3; // 0=ROOM, 1=BOOTH, 2=SPRING, 3=STAGE, 4=HALL, 5=CATH
     float reverbWet = 0.28f;
+    bool reverbBright = true;
 };
 
 struct Voice {
@@ -115,6 +129,20 @@ struct Voice {
     int synthStage = 0; // 0=idle, 1=attack, 2=decay, 3=release
     float synthFilterZ1 = 0.0f;
     float synthFilterZ2 = 0.0f;
+};
+
+struct EqBiquad {
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+    float z1 = 0.0f, z2 = 0.0f;
+
+    void reset() noexcept { z1 = 0.0f; z2 = 0.0f; }
+
+    float process(float x) noexcept {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
 };
 
 class NordDspEngine {
@@ -155,19 +183,33 @@ private:
     std::vector<float> sf2OrganL_, sf2OrganR_, sf2PianoL_, sf2PianoR_, sf2SynthL_, sf2SynthR_;
     LiveParamsSnapshot lastSnapshot_ {};
 
-    // Rotary speaker LFO phase
+    // Rotary speaker + Organ scanner vibrato LFO phase
     double rotaryLfoPhase_ = 0.0;
     float rotaryCurrentHz_ = 6.2f;
+    double organVibPhase_ = 0.0;
 
-    // Mod 1 & Mod 2 LFO phases
+    // Mod 1 & Mod 2 phases & filter states
     double mod1Phase_ = 0.0;
+    double pumpPhase_ = 0.0;
     double mod2Phase_ = 0.0;
+    float wahEnv_ = 0.0f;
+    float wahZ1L_ = 0.0f, wahZ2L_ = 0.0f;
+    float wahZ1R_ = 0.0f, wahZ2R_ = 0.0f;
+    std::array<float, 4> phaserApL_ {};
+    std::array<float, 4> phaserApR_ {};
+
+    // Amp/EQ 3-band filters & Delay feedback filters
+    EqBiquad eqBassL_, eqBassR_, eqMidL_, eqMidR_, eqTrebleL_, eqTrebleR_;
+    float ampFiltZ1L_ = 0.0f, ampFiltZ2L_ = 0.0f;
+    float ampFiltZ1R_ = 0.0f, ampFiltZ2R_ = 0.0f;
+    float delayLpL_ = 0.0f, delayLpR_ = 0.0f;
+    float delayHpL_ = 0.0f, delayHpR_ = 0.0f;
 
     // Stereo Delay Lines (max 2 seconds)
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayL_ { 192000 };
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayR_ { 192000 };
 
-    // Mod 2 Chorus DSP
+    // Mod 2 Chorus DSP (also supports Flanger delay timing)
     juce::dsp::Chorus<float> chorus_;
 
     // Compressor & Reverb

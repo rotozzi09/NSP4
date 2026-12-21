@@ -32,7 +32,7 @@ const EMPTY_PIANO_BASE: NordProgram['piano'] = {
   modelName: '',
   timbre: 'none',
   softRelease: false,
-  stringRes: true,
+  stringRes: false,
   kbTouch: 'medium',
 };
 
@@ -61,6 +61,16 @@ const EMPTY_SYNTH_BASE: NordProgram['synth'] = {
   arpOctaves: 1,
 };
 
+const EMPTY_EFFECTS: NordProgram['effects'] = {
+  enabled: false,
+  mod1: { enabled: false, type: 'A-PAN', rate: 0.22, amount: 0.5 },
+  mod2: { enabled: false, type: 'CHOR', rate: 0.4, amount: 0.2 },
+  amp: { enabled: false, model: 'TWIN', drive: 0.2, midFreq: 0.5, bass: 0.5, mid: 0.5, treble: 0.5 },
+  delay: { enabled: false, tempo: 0.3, feedback: 0.3, dryWet: 0.2, pingPong: false },
+  comp: { enabled: false, amount: 0.2 },
+  reverb: { enabled: false, type: 'ROOM', dryWet: 0.3, bright: false },
+};
+
 export const FACTORY_PROGRAMS: NordProgram[] = [
   {
     id: 'prog-1',
@@ -87,15 +97,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'A-PAN', rate: 0.22, amount: 0.62 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.42, amount: 0.25 },
-      amp: { enabled: false, model: 'TWIN', drive: 0.25, midFreq: 0.54, bass: 0.62, mid: 0.65, treble: 0.5 },
-      delay: { enabled: false, tempo: 0.28, feedback: 0.5, dryWet: 0.22, pingPong: true },
-      comp: { enabled: false, amount: 0.22 },
-      reverb: { enabled: true, type: 'HALL', dryWet: 0.35, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-2',
@@ -122,15 +124,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'TREM', rate: 0.3, amount: 0.4 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.35, amount: 0.2 },
-      amp: { enabled: true, model: 'TWIN', drive: 0.42, midFreq: 0.5, bass: 0.65, mid: 0.58, treble: 0.55 },
-      delay: { enabled: false, tempo: 0.3, feedback: 0.35, dryWet: 0.15, pingPong: false },
-      comp: { enabled: true, amount: 0.35 },
-      reverb: { enabled: true, type: 'STAGE', dryWet: 0.36, bright: false },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-3',
@@ -157,15 +151,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'A-PAN', rate: 0.42, amount: 0.4 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.3, amount: 0.2 },
-      amp: { enabled: false, model: 'TWIN', drive: 0.2, midFreq: 0.52, bass: 0.6, mid: 0.5, treble: 0.55 },
-      delay: { enabled: false, tempo: 0.36, feedback: 0.32, dryWet: 0.2, pingPong: true },
-      comp: { enabled: false, amount: 0.2 },
-      reverb: { enabled: true, type: 'ROOM', dryWet: 0.28, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-4',
@@ -192,15 +178,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'A-PAN', rate: 0.25, amount: 0.4 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.35, amount: 0.25 },
-      amp: { enabled: true, model: 'SMALL', drive: 0.28, midFreq: 0.54, bass: 0.56, mid: 0.6, treble: 0.62 },
-      delay: { enabled: false, tempo: 0.34, feedback: 0.38, dryWet: 0.2, pingPong: true },
-      comp: { enabled: false, amount: 0.25 },
-      reverb: { enabled: true, type: 'SPRING', dryWet: 0.34, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-5',
@@ -227,15 +205,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'TREM', rate: 0.42, amount: 0.35 },
-      mod2: { enabled: false, type: 'PHAS', rate: 0.38, amount: 0.35 },
-      amp: { enabled: true, model: 'SMALL', drive: 0.3, midFreq: 0.58, bass: 0.55, mid: 0.62, treble: 0.58 },
-      delay: { enabled: false, tempo: 0.25, feedback: 0.28, dryWet: 0.15, pingPong: false },
-      comp: { enabled: false, amount: 0.25 },
-      reverb: { enabled: true, type: 'ROOM', dryWet: 0.26, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-6',
@@ -262,26 +232,18 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'TREM', rate: 0.25, amount: 0.3 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.28, amount: 0.3 },
-      amp: { enabled: false, model: 'JC', drive: 0.1, midFreq: 0.5, bass: 0.54, mid: 0.5, treble: 0.62 },
-      delay: { enabled: false, tempo: 0.45, feedback: 0.3, dryWet: 0.2, pingPong: true },
-      comp: { enabled: false, amount: 0.2 },
-      reverb: { enabled: true, type: 'CATH', dryWet: 0.58, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-7',
     slot: 'A:17',
-    name: 'User Live 7',
+    name: 'User Organ 7',
     organLabel: '1:02 B3 Soulful',
     pianoLabel: '',
     synthLabel: '',
     organ: {
-      enabled: false,
-      layerA: false,
+      enabled: true,
+      layerA: true,
       layerB: false,
       levelA: 0.8,
       levelB: 0.4,
@@ -297,26 +259,18 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'PUMP', rate: 0.5, amount: 0.3 },
-      mod2: { enabled: false, type: 'CHOR', rate: 0.24, amount: 0.3 },
-      amp: { enabled: false, model: 'TWIN', drive: 0.15, midFreq: 0.5, bass: 0.58, mid: 0.5, treble: 0.55 },
-      delay: { enabled: false, tempo: 0.28, feedback: 0.35, dryWet: 0.2, pingPong: true },
-      comp: { enabled: false, amount: 0.25 },
-      reverb: { enabled: true, type: 'STAGE', dryWet: 0.32, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
   {
     id: 'prog-8',
     slot: 'A:18',
-    name: 'User Live 8',
+    name: 'User Organ 8',
     organLabel: '1:02 B3 Soulful',
     pianoLabel: '',
     synthLabel: '',
     organ: {
-      enabled: false,
-      layerA: false,
+      enabled: true,
+      layerA: true,
       layerB: false,
       levelA: 0.8,
       levelB: 0.4,
@@ -332,14 +286,6 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     },
     piano: { ...EMPTY_PIANO_BASE },
     synth: { ...EMPTY_SYNTH_BASE },
-    effects: {
-      enabled: true,
-      mod1: { enabled: false, type: 'A-WAH', rate: 0.48, amount: 0.4 },
-      mod2: { enabled: false, type: 'PHAS', rate: 0.4, amount: 0.35 },
-      amp: { enabled: false, model: 'TWIN', drive: 0.25, midFreq: 0.58, bass: 0.55, mid: 0.6, treble: 0.58 },
-      delay: { enabled: false, tempo: 0.25, feedback: 0.22, dryWet: 0.14, pingPong: false },
-      comp: { enabled: false, amount: 0.25 },
-      reverb: { enabled: true, type: 'ROOM', dryWet: 0.24, bright: true },
-    },
+    effects: { ...EMPTY_EFFECTS },
   },
 ];
