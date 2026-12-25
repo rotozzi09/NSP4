@@ -7,8 +7,10 @@ import {
 import {
   isJuceNativeRuntime,
   juceAudioBridge,
+  juceNativeAudio,
   juceSf2Bridge,
   juceTimbreBridge,
+  NativeAudioStatePayload,
   NativeSf2StatusPayload,
   subscribeJuceEvent,
 } from './audio/juceBridge';
@@ -41,7 +43,9 @@ import { FACTORY_PROGRAMS } from './data/presets';
 import {
   ContinuousPadsModuleState,
   DrumPadsModuleState,
+  EffectsBySection,
   EffectsState,
+  FxSectionId,
   LiveAudioConfig,
   LiveMidiConfig,
   MasterState,
@@ -55,6 +59,11 @@ import {
   SynthLayerId,
   SynthState,
 } from './types/nord';
+import {
+  cloneEffects,
+  cloneEffectsBySection,
+  createEffectsBySectionFromProgram,
+} from './utils/effectsBySection';
 import {
   buildRestoreEntriesFromNativeScan,
   createEmptyRestoreArchive,
@@ -200,10 +209,10 @@ const SYNTH_WAVE_IDX: Record<string, number> = {
 const MOD1_TYPE_IDX: Record<string, number> = {
   RM: 0,
   TREM: 1,
-  PUMP: 1,
   'A-PAN': 2,
   'A-WAH': 3,
-  WAH: 3,
+  WAH: 4,
+  PUMP: 5,
 };
 
 const MOD2_TYPE_IDX: Record<string, number> = {
@@ -211,8 +220,8 @@ const MOD2_TYPE_IDX: Record<string, number> = {
   FLANG: 1,
   PHAS: 2,
   VIBE: 3,
-  ENS: 3,
-  SPIN: 3,
+  ENS: 4,
+  SPIN: 5,
 };
 
 const AMP_MODEL_IDX: Record<string, number> = {
@@ -222,6 +231,13 @@ const AMP_MODEL_IDX: Record<string, number> = {
   ROTARY: 3,
   LP: 4,
   HP: 5,
+};
+
+const DELAY_FILTER_IDX: Record<string, number> = {
+  off: 0,
+  hp: 1,
+  lp: 2,
+  bp: 3,
 };
 
 const REVERB_TYPE_IDX: Record<string, number> = {
@@ -238,6 +254,7 @@ function buildNativeParamsPayload(
   piano: PianoState,
   synth: SynthState,
   effects: EffectsState,
+  effectsBySection: EffectsBySection,
   master: MasterState,
   outputGain: number,
   sf2ByName: Map<string, RestoreEntry>
@@ -368,20 +385,75 @@ function buildNativeParamsPayload(
     ampOn: fxOn && effects.amp.enabled,
     ampModel: AMP_MODEL_IDX[effects.amp.model] ?? 3,
     ampDrive: effects.amp.drive,
+    ampMidFreq: effects.amp.midFreq,
+    ampBass: effects.amp.bass,
+    ampMid: effects.amp.mid,
+    ampTreble: effects.amp.treble,
 
     delayOn: fxOn && effects.delay.enabled,
     delayMs: Math.max(60, Math.min(1000, 80 + effects.delay.tempo * 620)),
     delayFb: Math.max(0, Math.min(0.85, effects.delay.feedback)),
     delayWet: effects.delay.dryWet,
     delayPingPong: effects.delay.pingPong,
+    delayFilter: DELAY_FILTER_IDX[effects.delay.filterMode ?? 'off'] ?? 0,
+    delayAnalog: Boolean(effects.delay.analog),
 
     compOn: fxOn && effects.comp.enabled,
     compAmt: effects.comp.amount,
+    compFast: Boolean(effects.comp.fast),
 
     reverbOn: fxOn && effects.reverb.enabled,
     reverbType: REVERB_TYPE_IDX[effects.reverb.type] ?? 3,
     reverbWet: effects.reverb.dryWet,
+    reverbBright: Boolean(effects.reverb.bright),
   };
+
+  // Emit independent per-section Layer FX chains for native JUCE DSP
+  const sectionPrefixes: Array<[FxSectionId, string]> = [
+    ['organ', 'org'],
+    ['piano', 'pno'],
+    ['synth', 'syn'],
+  ];
+  for (const [secId, pfx] of sectionPrefixes) {
+    const secFx = effectsBySection[secId];
+    const secOn = secFx.enabled;
+    payload[`${pfx}FxOn`] = secOn;
+
+    payload[`${pfx}Mod1On`] = secOn && secFx.mod1.enabled;
+    payload[`${pfx}Mod1Type`] = MOD1_TYPE_IDX[secFx.mod1.type] ?? 1;
+    payload[`${pfx}Mod1Rate`] = secFx.mod1.rate;
+    payload[`${pfx}Mod1Amt`] = secFx.mod1.amount;
+
+    payload[`${pfx}Mod2On`] = secOn && secFx.mod2.enabled;
+    payload[`${pfx}Mod2Type`] = MOD2_TYPE_IDX[secFx.mod2.type] ?? 0;
+    payload[`${pfx}Mod2Rate`] = secFx.mod2.rate;
+    payload[`${pfx}Mod2Amt`] = secFx.mod2.amount;
+
+    payload[`${pfx}AmpOn`] = secOn && secFx.amp.enabled;
+    payload[`${pfx}AmpModel`] = AMP_MODEL_IDX[secFx.amp.model] ?? 3;
+    payload[`${pfx}AmpDrive`] = secFx.amp.drive;
+    payload[`${pfx}AmpMidFreq`] = secFx.amp.midFreq;
+    payload[`${pfx}AmpBass`] = secFx.amp.bass;
+    payload[`${pfx}AmpMid`] = secFx.amp.mid;
+    payload[`${pfx}AmpTreble`] = secFx.amp.treble;
+
+    payload[`${pfx}DelayOn`] = secOn && secFx.delay.enabled;
+    payload[`${pfx}DelayMs`] = Math.max(60, Math.min(1000, 80 + secFx.delay.tempo * 620));
+    payload[`${pfx}DelayFb`] = Math.max(0, Math.min(0.85, secFx.delay.feedback));
+    payload[`${pfx}DelayWet`] = secFx.delay.dryWet;
+    payload[`${pfx}DelayPingPong`] = secFx.delay.pingPong;
+    payload[`${pfx}DelayFilter`] = DELAY_FILTER_IDX[secFx.delay.filterMode ?? 'off'] ?? 0;
+    payload[`${pfx}DelayAnalog`] = Boolean(secFx.delay.analog);
+
+    payload[`${pfx}CompOn`] = secOn && secFx.comp.enabled;
+    payload[`${pfx}CompAmt`] = secFx.comp.amount;
+    payload[`${pfx}CompFast`] = Boolean(secFx.comp.fast);
+
+    payload[`${pfx}ReverbOn`] = secOn && secFx.reverb.enabled;
+    payload[`${pfx}ReverbType`] = REVERB_TYPE_IDX[secFx.reverb.type] ?? 3;
+    payload[`${pfx}ReverbWet`] = secFx.reverb.dryWet;
+    payload[`${pfx}ReverbBright`] = Boolean(secFx.reverb.bright);
+  }
 
   for (let i = 0; i < 9; i++) {
     payload[`drawbar${i}`] = Math.max(0, Math.min(8, organ.drawbars[i] ?? 0));
@@ -401,8 +473,23 @@ export default function App() {
   const [organ, setOrgan] = useState<OrganState>(() => ({ ...FACTORY_PROGRAMS[0].organ }));
   const [piano, setPiano] = useState<PianoState>(() => ({ ...FACTORY_PROGRAMS[0].piano }));
   const [synth, setSynth] = useState<SynthState>(() => ({ ...FACTORY_PROGRAMS[0].synth }));
-  const [effects, setEffects] = useState<EffectsState>(() =>
-    JSON.parse(JSON.stringify(FACTORY_PROGRAMS[0].effects))
+  const [fxFocus, setFxFocus] = useState<FxSectionId>('synth');
+  const fxFocusRef = useRef<FxSectionId>(fxFocus);
+  fxFocusRef.current = fxFocus;
+  const [effectsBySection, setEffectsBySection] = useState<EffectsBySection>(() =>
+    createEffectsBySectionFromProgram(FACTORY_PROGRAMS[0], 'synth')
+  );
+  const effects = effectsBySection[fxFocus];
+  const setEffects = useCallback(
+    (updater: EffectsState | ((prev: EffectsState) => EffectsState)) => {
+      const target = fxFocusRef.current;
+      setEffectsBySection((prev) => {
+        const current = prev[target];
+        const next = typeof updater === 'function' ? updater(current) : updater;
+        return { ...prev, [target]: next };
+      });
+    },
+    []
   );
   const [master, setMaster] = useState<MasterState>({
     masterLevel: 0.84,
@@ -415,7 +502,6 @@ export default function App() {
     modWheel: 0,
   });
 
-  const [fxFocus, setFxFocus] = useState<'organ' | 'piano' | 'synth'>('synth');
   const [presetLibTarget, setPresetLibTarget] = useState<PresetLibTarget>(null);
   const [zoneShifts, setZoneShifts] = useState({ org: 0, pno: 0, syn: 0 });
   const [morph, setMorph] = useState({ wheel: true, at: false, ped: false });
@@ -447,6 +533,43 @@ export default function App() {
     outputGain: 1.0,
     monoSum: false,
   }));
+  const [nativeAudioState, setNativeAudioState] = useState<NativeAudioStatePayload | null>(null);
+
+  useEffect(() => {
+    if (!isNativeHost) return;
+    const mapBackend = (deviceType: string): LiveAudioConfig['backend'] => {
+      const lower = (deviceType || '').toLowerCase();
+      if (lower.includes('coreaudio')) return 'CoreAudio';
+      if (lower.includes('asio')) return 'ASIO';
+      if (lower.includes('wasapi') || lower.includes('windows audio')) return 'WASAPI';
+      return 'Sistema';
+    };
+    const unsubscribe = subscribeJuceEvent<NativeAudioStatePayload>('nativeAudioState', (payload) => {
+      if (!payload) return;
+      setNativeAudioState(payload);
+      setAudioConfig((prev) => ({
+        ...prev,
+        backend: mapBackend(payload.deviceType),
+        deviceId: payload.outputDeviceName || prev.deviceId,
+        sampleRate:
+          payload.sampleRate > 0
+            ? (payload.sampleRate as LiveAudioConfig['sampleRate'])
+            : prev.sampleRate,
+        bufferSize:
+          payload.bufferSize > 0
+            ? (payload.bufferSize as LiveAudioConfig['bufferSize'])
+            : prev.bufferSize,
+      }));
+    });
+    juceNativeAudio.requestState(true);
+    return unsubscribe;
+  }, [isNativeHost]);
+
+  useEffect(() => {
+    if (menuOpen && isNativeHost) {
+      juceNativeAudio.requestState(true);
+    }
+  }, [menuOpen, isNativeHost]);
   const MIDI_STORAGE_KEY = 'nord-stage4-midi-config-v1';
   const [midiConfig, setMidiConfig] = useState<LiveMidiConfig>(() => {
     const fallback: LiveMidiConfig = {
@@ -1015,6 +1138,7 @@ export default function App() {
           piano,
           synth,
           effects,
+          effectsBySection,
           master,
           audioConfig.outputGain,
           sf2EntriesByName
@@ -1027,7 +1151,17 @@ export default function App() {
         syncRafRef.current = null;
       }
     };
-  }, [isNativeHost, organ, piano, synth, effects, master, audioConfig.outputGain, sf2EntriesByName]);
+  }, [
+    isNativeHost,
+    organ,
+    piano,
+    synth,
+    effects,
+    effectsBySection,
+    master,
+    audioConfig.outputGain,
+    sf2EntriesByName,
+  ]);
 
   useEffect(() => {
     if (!isNativeHost) return;
@@ -1051,8 +1185,8 @@ export default function App() {
 
   useEffect(() => {
     if (isNativeHost) return;
-    nordEngine.syncEffects(effects);
-  }, [isNativeHost, effects]);
+    nordEngine.syncEffectsBySection(effectsBySection);
+  }, [isNativeHost, effectsBySection]);
 
   useEffect(() => {
     if (isNativeHost) return;
@@ -1086,6 +1220,7 @@ export default function App() {
           piano,
           synth,
           effects,
+          effectsBySection,
           master,
           audioConfig.outputGain,
           sf2EntriesByName
@@ -1099,7 +1234,7 @@ export default function App() {
     nordEngine.syncOrgan(organ);
     nordEngine.syncPiano(piano);
     nordEngine.syncSynth(synth);
-    nordEngine.syncEffects(effects);
+    nordEngine.syncEffectsBySection(effectsBySection);
     nordEngine.syncMaster(master);
     nordEngine.syncZoneShifts(zoneShifts);
     nordEngine.syncMorph(morph);
@@ -1110,6 +1245,7 @@ export default function App() {
     piano,
     synth,
     effects,
+    effectsBySection,
     master,
     audioConfig.outputGain,
     sf2EntriesByName,
@@ -1214,10 +1350,12 @@ export default function App() {
 
   const handlePanic = useCallback(() => {
     if (isNativeHost) {
+      juceAudioBridge.sustain(false);
       juceAudioBridge.panic();
     } else {
       nordEngine.panic();
     }
+    setMaster((m) => (m.sustain ? { ...m, sustain: false } : m));
     setActiveNotes(new Set());
     demoTimersRef.current.forEach((t) => window.clearTimeout(t));
     demoTimersRef.current = [];
@@ -1234,7 +1372,7 @@ export default function App() {
         setOrgan(JSON.parse(JSON.stringify(target.organ)));
         setPiano(JSON.parse(JSON.stringify(target.piano)));
         setSynth(JSON.parse(JSON.stringify(target.synth)));
-        setEffects(JSON.parse(JSON.stringify(target.effects)));
+        setEffectsBySection(createEffectsBySectionFromProgram(target, fxFocusRef.current));
       }
       return curr;
     });
@@ -1249,14 +1387,15 @@ export default function App() {
               organ: JSON.parse(JSON.stringify(organ)),
               piano: JSON.parse(JSON.stringify(piano)),
               synth: JSON.parse(JSON.stringify(synth)),
-              effects: JSON.parse(JSON.stringify(effects)),
+              effects: cloneEffects(effectsBySection[fxFocus]),
+              effectsBySection: cloneEffectsBySection(effectsBySection),
               pianoLabel: piano.modelName,
               synthLabel: synth.presetName,
             }
           : p
       )
     );
-  }, [activeProgIdx, organ, piano, synth, effects]);
+  }, [activeProgIdx, organ, piano, synth, effectsBySection, fxFocus]);
 
   const handleTapTempo = useCallback(() => {
     const now = performance.now();
@@ -2089,7 +2228,7 @@ export default function App() {
 
   const handlePalcoBayHover = useCallback(
     (bayEl: HTMLElement | null) => {
-      if (focusSection !== 'palco' || !bayEl || !boundsRef.current) return;
+      if (focusSection !== 'full' || !bayEl || !boundsRef.current) return;
       const bayId = bayEl.id as PalcoBayId;
       if (
         bayId !== 'bay-master' &&
@@ -2427,7 +2566,7 @@ export default function App() {
           className={`stage-bounds ${focusSection === 'palco' ? 'on-palco-stand' : ''}`}
           ref={boundsRef}
           onMouseLeave={() => {
-            if (focusSection === 'palco') schedulePalcoHide();
+            if (focusSection === 'full') schedulePalcoHide();
           }}
         >
           <div className="stage-scaler" ref={scalerRef}>
@@ -2550,7 +2689,7 @@ export default function App() {
                     className="panel-bays"
                     data-focus-section={focusSection}
                     data-midi-learn={learnMode ? 'true' : undefined}
-                    data-palco-hovered={focusSection === 'palco' ? hoveredPalco?.bayId ?? '' : ''}
+                    data-palco-hovered={focusSection === 'full' ? hoveredPalco?.bayId ?? '' : ''}
                     onPointerDownCapture={(e) => {
                       if (!learnMode) return;
                       const targetEl = (e.target as HTMLElement).closest('[data-midi-target]');
@@ -2578,12 +2717,12 @@ export default function App() {
                     onClick={handlePanelClick}
                     onDoubleClick={handlePanelDoubleClick}
                     onMouseOver={(e) => {
-                      if (focusSection !== 'palco') return;
+                      if (focusSection !== 'full') return;
                       const bayEl = (e.target as HTMLElement | null)?.closest('section.bay') as HTMLElement | null;
                       if (bayEl) handlePalcoBayHover(bayEl);
                     }}
                     onMouseLeave={() => {
-                      if (focusSection === 'palco') schedulePalcoHide();
+                      if (focusSection === 'full') schedulePalcoHide();
                     }}
                   >
                     <BayMaster
@@ -2776,7 +2915,7 @@ export default function App() {
             </div>
           </div>
 
-          {focusSection === 'palco' && hoveredPalco && (
+          {focusSection === 'full' && hoveredPalco && (
             <PalcoHologramCard
               bayId={hoveredPalco.bayId}
               left={hoveredPalco.left}
@@ -2841,6 +2980,7 @@ export default function App() {
           setMenuOpen(false);
         }}
         audioConfig={audioConfig}
+        nativeAudioState={nativeAudioState}
         onChangeAudioConfig={setAudioConfig}
         midiConfig={midiConfig}
         onChangeMidiConfig={setMidiConfig}

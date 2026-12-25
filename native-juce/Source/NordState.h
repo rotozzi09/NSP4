@@ -15,8 +15,8 @@ enum class SynthWave : int { Supersaw = 0, Saw, Square, Triangle, FmBell, WarmPa
 enum class SynthFilterType : int { Lp12 = 0, Lp24, Hp, Bp };
 enum class ArpMode : int { Up = 0, Down, UpDown, Random };
 
-enum class Mod1Type : int { Rm = 0, Trem, AutoPan, AutoWah };
-enum class Mod2Type : int { Chorus = 0, Flanger, Phaser, Ensemble };
+enum class Mod1Type : int { Rm = 0, Trem, AutoPan, AutoWah, Wah, Pump };
+enum class Mod2Type : int { Chorus = 0, Flanger, Phaser, Vibe, Ensemble, Spin };
 enum class AmpModel : int { Small = 0, Jc, Twin, Rotary, Lp, Hp };
 enum class ReverbType : int { Room = 0, Booth, Spring, Stage, Hall, Cath };
 

@@ -1,5 +1,7 @@
 import {
+  EffectsBySection,
   EffectsState,
+  FxSectionId,
   MasterState,
   OrganState,
   PianoLayerId,
@@ -42,6 +44,69 @@ interface ActiveVoice {
   isSynth: boolean;
 }
 
+interface LayerFxChain {
+  ampDriveNode: WaveShaperNode;
+  ampFilter: BiquadFilterNode;
+  ampBass: BiquadFilterNode;
+  ampMid: BiquadFilterNode;
+  ampTreble: BiquadFilterNode;
+  ampRotaryFilter: BiquadFilterNode;
+  ampRotaryPan: StereoPannerNode;
+  ampRotaryLfo: OscillatorNode;
+  ampRotaryPanDepth: GainNode;
+  ampRotaryFilterDepth: GainNode;
+  fxCompressor: DynamicsCompressorNode;
+  fxCompMakeup: GainNode;
+  mod1Input: GainNode;
+  mod1DryGain: GainNode;
+  mod1Filter: BiquadFilterNode;
+  mod1TremoloGain: GainNode;
+  mod1Pan: StereoPannerNode;
+  mod1RmGain: GainNode;
+  mod1RmCarrier: OscillatorNode;
+  mod1RmDepth: GainNode;
+  mod1Lfo: OscillatorNode;
+  mod1PanDepth: GainNode;
+  mod1TremDepth: GainNode;
+  mod1WahDepth: GainNode;
+  mod1Out: GainNode;
+  mod2Dry: GainNode;
+  mod2Wet: GainNode;
+  mod2Pan: StereoPannerNode;
+  mod2Filter: BiquadFilterNode;
+  mod2DelayL: DelayNode;
+  mod2DelayR: DelayNode;
+  mod2FeedbackL: GainNode;
+  mod2FeedbackR: GainNode;
+  mod2Lfo: OscillatorNode;
+  mod2DelayDepthL: GainNode;
+  mod2DelayDepthR: GainNode;
+  mod2FilterDepth: GainNode;
+  mod2PanDepth: GainNode;
+  delayLeft: DelayNode;
+  delayRight: DelayNode;
+  delayFeedbackL: GainNode;
+  delayFeedbackR: GainNode;
+  delayFilter: BiquadFilterNode;
+  delayAnalogFilter: BiquadFilterNode;
+  delayModDelay: DelayNode;
+  delayModLfo: OscillatorNode;
+  delayModDepth: GainNode;
+  delayMix: GainNode;
+  delaySpaceSend: GainNode;
+  reverbConvolver: ConvolverNode;
+  reverbMix: GainNode;
+  reverbFilter: BiquadFilterNode;
+  reverbChoraleDelay: DelayNode;
+  reverbChoraleLfo: OscillatorNode;
+  reverbChoraleDepth: GainNode;
+  reverbChoraleWet: GainNode;
+  currentReverbType: ReverbType;
+  currentReverbBright: boolean;
+}
+
+const FX_SECTIONS: FxSectionId[] = ['organ', 'piano', 'synth'];
+
 const DRAWBAR_HARMONICS = [1, 3, 2, 4, 6, 8, 10, 12, 16];
 
 export function midiToFreq(midi: number): number {
@@ -82,73 +147,8 @@ export class NordAudioEngine {
   private rotaryPanDepth: GainNode | null = null;
   private rotaryFilterDepth: GainNode | null = null;
 
-  private dryBus: GainNode | null = null;
-
-  // AMP SIM / EQ + Post-Amp Rotary + FX Compressor
-  private ampDriveNode: WaveShaperNode | null = null;
-  private ampFilter: BiquadFilterNode | null = null;
-  private ampBass: BiquadFilterNode | null = null;
-  private ampMid: BiquadFilterNode | null = null;
-  private ampTreble: BiquadFilterNode | null = null;
-  private ampRotaryFilter: BiquadFilterNode | null = null;
-  private ampRotaryPan: StereoPannerNode | null = null;
-  private ampRotaryLfo: OscillatorNode | null = null;
-  private ampRotaryPanDepth: GainNode | null = null;
-  private ampRotaryFilterDepth: GainNode | null = null;
-  private fxCompressor: DynamicsCompressorNode | null = null;
-  private fxCompMakeup: GainNode | null = null;
-
-  // MOD 1 (Independent Chain: RM, TREM, A-PAN, A-WAH, WAH, PUMP)
-  private mod1Input: GainNode | null = null;
-  private mod1DryGain: GainNode | null = null;
-  private mod1Filter: BiquadFilterNode | null = null;
-  private mod1TremoloGain: GainNode | null = null;
-  private mod1Pan: StereoPannerNode | null = null;
-  private mod1RmGain: GainNode | null = null;
-  private mod1RmCarrier: OscillatorNode | null = null;
-  private mod1RmDepth: GainNode | null = null;
-  private mod1Lfo: OscillatorNode | null = null;
-  private mod1PanDepth: GainNode | null = null;
-  private mod1TremDepth: GainNode | null = null;
-  private mod1WahDepth: GainNode | null = null;
-  private mod1Out: GainNode | null = null;
-
-  // MOD 2 (Independent Stereo Chain: CHOR, FLANG, PHAS, VIBE, ENS, SPIN)
-  private mod2Dry: GainNode | null = null;
-  private mod2Wet: GainNode | null = null;
-  private mod2Pan: StereoPannerNode | null = null;
-  private mod2Filter: BiquadFilterNode | null = null;
-  private mod2DelayL: DelayNode | null = null;
-  private mod2DelayR: DelayNode | null = null;
-  private mod2FeedbackL: GainNode | null = null;
-  private mod2FeedbackR: GainNode | null = null;
-  private mod2Lfo: OscillatorNode | null = null;
-  private mod2DelayDepthL: GainNode | null = null;
-  private mod2DelayDepthR: GainNode | null = null;
-  private mod2FilterDepth: GainNode | null = null;
-  private mod2PanDepth: GainNode | null = null;
-
-  private delayLeft: DelayNode | null = null;
-  private delayRight: DelayNode | null = null;
-  private delayFeedbackL: GainNode | null = null;
-  private delayFeedbackR: GainNode | null = null;
-  private delayFilter: BiquadFilterNode | null = null;
-  private delayAnalogFilter: BiquadFilterNode | null = null;
-  private delayModDelay: DelayNode | null = null;
-  private delayModLfo: OscillatorNode | null = null;
-  private delayModDepth: GainNode | null = null;
-  private delayMix: GainNode | null = null;
-  private delaySpaceSend: GainNode | null = null;
-
-  private reverbConvolver: ConvolverNode | null = null;
-  private reverbMix: GainNode | null = null;
-  private reverbFilter: BiquadFilterNode | null = null;
-  private reverbChoraleDelay: DelayNode | null = null;
-  private reverbChoraleLfo: OscillatorNode | null = null;
-  private reverbChoraleDepth: GainNode | null = null;
-  private reverbChoraleWet: GainNode | null = null;
-  private currentReverbType: ReverbType = 'HALL';
-  private currentReverbBright = true;
+  private layerFxChains: Record<FxSectionId, LayerFxChain> | null = null;
+  private irCache: Map<string, AudioBuffer> = new Map();
 
   private voices: Map<number, ActiveVoice[]> = new Map();
   private sustainedNotes: Set<number> = new Set();
@@ -159,6 +159,7 @@ export class NordAudioEngine {
   private organState!: OrganState;
   private pianoState!: PianoState;
   private synthState!: SynthState;
+  private effectsBySectionState: EffectsBySection | null = null;
   private effectsState!: EffectsState;
   private masterState!: MasterState;
   private zoneShifts = { org: 0, pno: 0, syn: 0 };
@@ -204,6 +205,10 @@ export class NordAudioEngine {
   }
 
   private buildImpulseResponse(type: ReverbType, bright: boolean): AudioBuffer {
+    const cacheKey = `${type}_${bright ? '1' : '0'}`;
+    const cached = this.irCache.get(cacheKey);
+    if (cached) return cached;
+
     const ctx = this.ctx!;
     const sampleRate = ctx.sampleRate;
     const durations: Record<ReverbType, number> = {
@@ -238,7 +243,324 @@ export class NordAudioEngine {
         data[i] = lp * env * 0.55;
       }
     }
+    this.irCache.set(cacheKey, impulse);
     return impulse;
+  }
+
+  private createLayerFxChain(input: AudioNode, output: AudioNode): LayerFxChain {
+    const ctx = this.ctx!;
+    const bypassCurve = this.makeDistortionCurve(0.005);
+
+    const ampDriveNode = ctx.createWaveShaper();
+    ampDriveNode.curve = bypassCurve;
+    const ampFilter = ctx.createBiquadFilter();
+    ampFilter.type = 'lowpass';
+    ampFilter.frequency.value = 19500;
+    ampFilter.Q.value = 0.7;
+    const ampBass = ctx.createBiquadFilter();
+    ampBass.type = 'lowshelf';
+    ampBass.frequency.value = 160;
+    const ampMid = ctx.createBiquadFilter();
+    ampMid.type = 'peaking';
+    ampMid.frequency.value = 950;
+    ampMid.Q.value = 1.0;
+    const ampTreble = ctx.createBiquadFilter();
+    ampTreble.type = 'highshelf';
+    ampTreble.frequency.value = 3400;
+
+    const ampRotaryFilter = ctx.createBiquadFilter();
+    ampRotaryFilter.type = 'lowpass';
+    ampRotaryFilter.frequency.value = 19500;
+    ampRotaryFilter.Q.value = 0.8;
+    const ampRotaryPan = ctx.createStereoPanner();
+    ampRotaryPan.pan.value = 0;
+    const ampRotaryLfo = ctx.createOscillator();
+    ampRotaryLfo.type = 'sine';
+    ampRotaryLfo.frequency.value = 0.9;
+    const ampRotaryPanDepth = ctx.createGain();
+    ampRotaryPanDepth.gain.value = 0;
+    const ampRotaryFilterDepth = ctx.createGain();
+    ampRotaryFilterDepth.gain.value = 0;
+    ampRotaryLfo.connect(ampRotaryPanDepth);
+    ampRotaryPanDepth.connect(ampRotaryPan.pan);
+    ampRotaryLfo.connect(ampRotaryFilterDepth);
+    ampRotaryFilterDepth.connect(ampRotaryFilter.frequency);
+    ampRotaryLfo.start();
+
+    const fxCompressor = ctx.createDynamicsCompressor();
+    fxCompressor.threshold.value = 0;
+    fxCompressor.knee.value = 8;
+    fxCompressor.ratio.value = 1;
+    fxCompressor.attack.value = 0.022;
+    fxCompressor.release.value = 0.25;
+    const fxCompMakeup = ctx.createGain();
+    fxCompMakeup.gain.value = 1.0;
+
+    input.connect(ampDriveNode);
+    ampDriveNode.connect(ampFilter);
+    ampFilter.connect(ampBass);
+    ampBass.connect(ampMid);
+    ampMid.connect(ampTreble);
+    ampTreble.connect(ampRotaryFilter);
+    ampRotaryFilter.connect(ampRotaryPan);
+    ampRotaryPan.connect(fxCompressor);
+    fxCompressor.connect(fxCompMakeup);
+
+    // MOD 1 Independent Chain
+    const mod1Input = ctx.createGain();
+    fxCompMakeup.connect(mod1Input);
+
+    const mod1DryGain = ctx.createGain();
+    mod1DryGain.gain.value = 1.0;
+    const mod1Filter = ctx.createBiquadFilter();
+    mod1Filter.type = 'lowpass';
+    mod1Filter.frequency.value = 19500;
+    mod1Filter.Q.value = 0.7;
+    const mod1TremoloGain = ctx.createGain();
+    mod1TremoloGain.gain.value = 1.0;
+    const mod1Pan = ctx.createStereoPanner();
+    mod1Pan.pan.value = 0;
+
+    const mod1RmGain = ctx.createGain();
+    mod1RmGain.gain.value = 0;
+    const mod1RmCarrier = ctx.createOscillator();
+    mod1RmCarrier.type = 'sine';
+    mod1RmCarrier.frequency.value = 180;
+    const mod1RmDepth = ctx.createGain();
+    mod1RmDepth.gain.value = 0;
+    mod1RmCarrier.connect(mod1RmDepth);
+    mod1RmDepth.connect(mod1RmGain.gain);
+    mod1RmCarrier.start();
+
+    const mod1Lfo = ctx.createOscillator();
+    mod1Lfo.type = 'sine';
+    mod1Lfo.frequency.value = 2.0;
+    const mod1PanDepth = ctx.createGain();
+    mod1PanDepth.gain.value = 0;
+    const mod1TremDepth = ctx.createGain();
+    mod1TremDepth.gain.value = 0;
+    const mod1WahDepth = ctx.createGain();
+    mod1WahDepth.gain.value = 0;
+    mod1Lfo.connect(mod1PanDepth);
+    mod1PanDepth.connect(mod1Pan.pan);
+    mod1Lfo.connect(mod1TremDepth);
+    mod1TremDepth.connect(mod1TremoloGain.gain);
+    mod1Lfo.connect(mod1WahDepth);
+    mod1WahDepth.connect(mod1Filter.frequency);
+    mod1Lfo.start();
+
+    const mod1Out = ctx.createGain();
+    mod1Input.connect(mod1DryGain);
+    mod1DryGain.connect(mod1Filter);
+    mod1Filter.connect(mod1TremoloGain);
+    mod1TremoloGain.connect(mod1Pan);
+    mod1Pan.connect(mod1Out);
+    mod1Input.connect(mod1RmGain);
+    mod1RmGain.connect(mod1Out);
+
+    // MOD 2 Independent Stereo Chain
+    const mod2Dry = ctx.createGain();
+    mod2Dry.gain.value = 1.0;
+    const mod2Pan = ctx.createStereoPanner();
+    mod2Pan.pan.value = 0;
+    const mod2Wet = ctx.createGain();
+    mod2Wet.gain.value = 0;
+    const mod2Filter = ctx.createBiquadFilter();
+    mod2Filter.type = 'lowpass';
+    mod2Filter.frequency.value = 9500;
+    mod2Filter.Q.value = 0.7;
+    const mod2DelayL = ctx.createDelay(0.08);
+    mod2DelayL.delayTime.value = 0.012;
+    const mod2DelayR = ctx.createDelay(0.08);
+    mod2DelayR.delayTime.value = 0.016;
+    const mod2FeedbackL = ctx.createGain();
+    mod2FeedbackL.gain.value = 0;
+    const mod2FeedbackR = ctx.createGain();
+    mod2FeedbackR.gain.value = 0;
+
+    const mod2Lfo = ctx.createOscillator();
+    mod2Lfo.type = 'sine';
+    mod2Lfo.frequency.value = 1.6;
+    const mod2DelayDepthL = ctx.createGain();
+    mod2DelayDepthL.gain.value = 0;
+    const mod2DelayDepthR = ctx.createGain();
+    mod2DelayDepthR.gain.value = 0;
+    const mod2FilterDepth = ctx.createGain();
+    mod2FilterDepth.gain.value = 0;
+    const mod2PanDepth = ctx.createGain();
+    mod2PanDepth.gain.value = 0;
+
+    mod2Lfo.connect(mod2DelayDepthL);
+    mod2DelayDepthL.connect(mod2DelayL.delayTime);
+    mod2Lfo.connect(mod2DelayDepthR);
+    mod2DelayDepthR.connect(mod2DelayR.delayTime);
+    mod2Lfo.connect(mod2FilterDepth);
+    mod2FilterDepth.connect(mod2Filter.frequency);
+    mod2Lfo.connect(mod2PanDepth);
+    mod2PanDepth.connect(mod2Pan.pan);
+    mod2Lfo.start();
+
+    const mod2Splitter = ctx.createChannelSplitter(2);
+    const mod2Merger = ctx.createChannelMerger(2);
+    mod1Out.connect(mod2Dry);
+    mod2Dry.connect(mod2Pan);
+
+    mod1Out.connect(mod2Filter);
+    mod2Filter.connect(mod2Splitter);
+    mod2Splitter.connect(mod2DelayL, 0);
+    mod2Splitter.connect(mod2DelayR, 1);
+    mod2DelayL.connect(mod2FeedbackL);
+    mod2FeedbackL.connect(mod2DelayL);
+    mod2DelayR.connect(mod2FeedbackR);
+    mod2FeedbackR.connect(mod2DelayR);
+    mod2DelayL.connect(mod2Merger, 0, 0);
+    mod2DelayR.connect(mod2Merger, 0, 1);
+    mod2Merger.connect(mod2Wet);
+
+    const postModBus = ctx.createGain();
+    mod2Pan.connect(postModBus);
+    mod2Wet.connect(postModBus);
+
+    // Stereo Delay + Analog Filter + Delay FX Modulation
+    const delayLeft = ctx.createDelay(1.6);
+    const delayRight = ctx.createDelay(1.6);
+    const delayFeedbackL = ctx.createGain();
+    const delayFeedbackR = ctx.createGain();
+    const delayFilter = ctx.createBiquadFilter();
+    delayFilter.type = 'lowpass';
+    delayFilter.frequency.value = 19000;
+    const delayAnalogFilter = ctx.createBiquadFilter();
+    delayAnalogFilter.type = 'lowpass';
+    delayAnalogFilter.frequency.value = 18500;
+    const delayModDelay = ctx.createDelay(0.06);
+    delayModDelay.delayTime.value = 0;
+    const delayModLfo = ctx.createOscillator();
+    delayModLfo.type = 'sine';
+    delayModLfo.frequency.value = 1.5;
+    const delayModDepth = ctx.createGain();
+    delayModDepth.gain.value = 0;
+    delayModLfo.connect(delayModDepth);
+    delayModDepth.connect(delayModDelay.delayTime);
+    delayModLfo.start();
+    const delayMix = ctx.createGain();
+    delayMix.gain.value = 0;
+    const delaySpaceSend = ctx.createGain();
+    delaySpaceSend.gain.value = 0;
+
+    const delayMerger = ctx.createChannelMerger(2);
+    const delaySplitter = ctx.createChannelSplitter(2);
+    postModBus.connect(delaySplitter);
+    delaySplitter.connect(delayLeft, 0);
+    delaySplitter.connect(delayRight, 1);
+
+    delayLeft.connect(delayFeedbackL);
+    delayFeedbackL.connect(delayRight);
+    delayRight.connect(delayFeedbackR);
+    delayFeedbackR.connect(delayLeft);
+
+    delayLeft.connect(delayMerger, 0, 0);
+    delayRight.connect(delayMerger, 0, 1);
+    delayMerger.connect(delayFilter);
+    delayFilter.connect(delayAnalogFilter);
+    delayAnalogFilter.connect(delayModDelay);
+    delayModDelay.connect(delayMix);
+
+    // Reverb + Bright/Dark Filter + Chorale Shimmer
+    const reverbConvolver = ctx.createConvolver();
+    reverbConvolver.buffer = this.buildImpulseResponse('HALL', true);
+    const reverbFilter = ctx.createBiquadFilter();
+    reverbFilter.type = 'lowpass';
+    reverbFilter.frequency.value = 9200;
+    const reverbMix = ctx.createGain();
+    reverbMix.gain.value = 0;
+
+    const reverbChoraleDelay = ctx.createDelay(0.05);
+    reverbChoraleDelay.delayTime.value = 0.012;
+    const reverbChoraleLfo = ctx.createOscillator();
+    reverbChoraleLfo.type = 'sine';
+    reverbChoraleLfo.frequency.value = 0.72;
+    const reverbChoraleDepth = ctx.createGain();
+    reverbChoraleDepth.gain.value = 0;
+    const reverbChoraleWet = ctx.createGain();
+    reverbChoraleWet.gain.value = 0;
+    reverbChoraleLfo.connect(reverbChoraleDepth);
+    reverbChoraleDepth.connect(reverbChoraleDelay.delayTime);
+    reverbChoraleLfo.start();
+
+    postModBus.connect(reverbConvolver);
+    delayMix.connect(reverbConvolver);
+    delayMix.connect(delaySpaceSend);
+    delaySpaceSend.connect(reverbConvolver);
+    reverbConvolver.connect(reverbFilter);
+    reverbFilter.connect(reverbMix);
+    reverbFilter.connect(reverbChoraleDelay);
+    reverbChoraleDelay.connect(reverbChoraleWet);
+    reverbChoraleWet.connect(reverbMix);
+
+    postModBus.connect(output);
+    delayMix.connect(output);
+    reverbMix.connect(output);
+
+    return {
+      ampDriveNode,
+      ampFilter,
+      ampBass,
+      ampMid,
+      ampTreble,
+      ampRotaryFilter,
+      ampRotaryPan,
+      ampRotaryLfo,
+      ampRotaryPanDepth,
+      ampRotaryFilterDepth,
+      fxCompressor,
+      fxCompMakeup,
+      mod1Input,
+      mod1DryGain,
+      mod1Filter,
+      mod1TremoloGain,
+      mod1Pan,
+      mod1RmGain,
+      mod1RmCarrier,
+      mod1RmDepth,
+      mod1Lfo,
+      mod1PanDepth,
+      mod1TremDepth,
+      mod1WahDepth,
+      mod1Out,
+      mod2Dry,
+      mod2Wet,
+      mod2Pan,
+      mod2Filter,
+      mod2DelayL,
+      mod2DelayR,
+      mod2FeedbackL,
+      mod2FeedbackR,
+      mod2Lfo,
+      mod2DelayDepthL,
+      mod2DelayDepthR,
+      mod2FilterDepth,
+      mod2PanDepth,
+      delayLeft,
+      delayRight,
+      delayFeedbackL,
+      delayFeedbackR,
+      delayFilter,
+      delayAnalogFilter,
+      delayModDelay,
+      delayModLfo,
+      delayModDepth,
+      delayMix,
+      delaySpaceSend,
+      reverbConvolver,
+      reverbMix,
+      reverbFilter,
+      reverbChoraleDelay,
+      reverbChoraleLfo,
+      reverbChoraleDepth,
+      reverbChoraleWet,
+      currentReverbType: 'HALL',
+      currentReverbBright: true,
+    };
   }
 
   private buildGraph() {
@@ -348,257 +670,6 @@ export class NordAudioEngine {
     this.synthLfo.connect(this.synthLfoCtrlNegGain);
     this.synthLfo.start();
 
-    this.dryBus = ctx.createGain();
-    this.rotaryPan.connect(this.dryBus);
-    this.pianoCompMakeup.connect(this.dryBus);
-    this.synthBus.connect(this.dryBus);
-
-    this.ampDriveNode = ctx.createWaveShaper();
-    this.ampDriveNode.curve = this.makeDistortionCurve(0.005);
-    this.ampFilter = ctx.createBiquadFilter();
-    this.ampFilter.type = 'lowpass';
-    this.ampFilter.frequency.value = 19500;
-    this.ampFilter.Q.value = 0.7;
-    this.ampBass = ctx.createBiquadFilter();
-    this.ampBass.type = 'lowshelf';
-    this.ampBass.frequency.value = 160;
-    this.ampMid = ctx.createBiquadFilter();
-    this.ampMid.type = 'peaking';
-    this.ampMid.frequency.value = 950;
-    this.ampMid.Q.value = 1.0;
-    this.ampTreble = ctx.createBiquadFilter();
-    this.ampTreble.type = 'highshelf';
-    this.ampTreble.frequency.value = 3400;
-
-    this.ampRotaryFilter = ctx.createBiquadFilter();
-    this.ampRotaryFilter.type = 'lowpass';
-    this.ampRotaryFilter.frequency.value = 19500;
-    this.ampRotaryFilter.Q.value = 0.8;
-    this.ampRotaryPan = ctx.createStereoPanner();
-    this.ampRotaryPan.pan.value = 0;
-    this.ampRotaryLfo = ctx.createOscillator();
-    this.ampRotaryLfo.type = 'sine';
-    this.ampRotaryLfo.frequency.value = 0.9;
-    this.ampRotaryPanDepth = ctx.createGain();
-    this.ampRotaryPanDepth.gain.value = 0;
-    this.ampRotaryFilterDepth = ctx.createGain();
-    this.ampRotaryFilterDepth.gain.value = 0;
-    this.ampRotaryLfo.connect(this.ampRotaryPanDepth);
-    this.ampRotaryPanDepth.connect(this.ampRotaryPan.pan);
-    this.ampRotaryLfo.connect(this.ampRotaryFilterDepth);
-    this.ampRotaryFilterDepth.connect(this.ampRotaryFilter.frequency);
-    this.ampRotaryLfo.start();
-
-    this.fxCompressor = ctx.createDynamicsCompressor();
-    this.fxCompressor.threshold.value = 0;
-    this.fxCompressor.knee.value = 8;
-    this.fxCompressor.ratio.value = 1;
-    this.fxCompressor.attack.value = 0.022;
-    this.fxCompressor.release.value = 0.25;
-    this.fxCompMakeup = ctx.createGain();
-    this.fxCompMakeup.gain.value = 1.0;
-
-    this.dryBus.connect(this.ampDriveNode);
-    this.ampDriveNode.connect(this.ampFilter);
-    this.ampFilter.connect(this.ampBass);
-    this.ampBass.connect(this.ampMid);
-    this.ampMid.connect(this.ampTreble);
-    this.ampTreble.connect(this.ampRotaryFilter);
-    this.ampRotaryFilter.connect(this.ampRotaryPan);
-    this.ampRotaryPan.connect(this.fxCompressor);
-    this.fxCompressor.connect(this.fxCompMakeup);
-
-    // MOD 1 Independent Chain
-    this.mod1Input = ctx.createGain();
-    this.fxCompMakeup.connect(this.mod1Input);
-
-    this.mod1DryGain = ctx.createGain();
-    this.mod1DryGain.gain.value = 1.0;
-    this.mod1Filter = ctx.createBiquadFilter();
-    this.mod1Filter.type = 'lowpass';
-    this.mod1Filter.frequency.value = 19500;
-    this.mod1Filter.Q.value = 0.7;
-    this.mod1TremoloGain = ctx.createGain();
-    this.mod1TremoloGain.gain.value = 1.0;
-    this.mod1Pan = ctx.createStereoPanner();
-    this.mod1Pan.pan.value = 0;
-
-    this.mod1RmGain = ctx.createGain();
-    this.mod1RmGain.gain.value = 0;
-    this.mod1RmCarrier = ctx.createOscillator();
-    this.mod1RmCarrier.type = 'sine';
-    this.mod1RmCarrier.frequency.value = 180;
-    this.mod1RmDepth = ctx.createGain();
-    this.mod1RmDepth.gain.value = 0;
-    this.mod1RmCarrier.connect(this.mod1RmDepth);
-    this.mod1RmDepth.connect(this.mod1RmGain.gain);
-    this.mod1RmCarrier.start();
-
-    this.mod1Lfo = ctx.createOscillator();
-    this.mod1Lfo.type = 'sine';
-    this.mod1Lfo.frequency.value = 2.0;
-    this.mod1PanDepth = ctx.createGain();
-    this.mod1PanDepth.gain.value = 0;
-    this.mod1TremDepth = ctx.createGain();
-    this.mod1TremDepth.gain.value = 0;
-    this.mod1WahDepth = ctx.createGain();
-    this.mod1WahDepth.gain.value = 0;
-    this.mod1Lfo.connect(this.mod1PanDepth);
-    this.mod1PanDepth.connect(this.mod1Pan.pan);
-    this.mod1Lfo.connect(this.mod1TremDepth);
-    this.mod1TremDepth.connect(this.mod1TremoloGain.gain);
-    this.mod1Lfo.connect(this.mod1WahDepth);
-    this.mod1WahDepth.connect(this.mod1Filter.frequency);
-    this.mod1Lfo.start();
-
-    this.mod1Out = ctx.createGain();
-    this.mod1Input.connect(this.mod1DryGain);
-    this.mod1DryGain.connect(this.mod1Filter);
-    this.mod1Filter.connect(this.mod1TremoloGain);
-    this.mod1TremoloGain.connect(this.mod1Pan);
-    this.mod1Pan.connect(this.mod1Out);
-    this.mod1Input.connect(this.mod1RmGain);
-    this.mod1RmGain.connect(this.mod1Out);
-
-    // MOD 2 Independent Stereo Chain
-    this.mod2Dry = ctx.createGain();
-    this.mod2Dry.gain.value = 1.0;
-    this.mod2Pan = ctx.createStereoPanner();
-    this.mod2Pan.pan.value = 0;
-    this.mod2Wet = ctx.createGain();
-    this.mod2Wet.gain.value = 0;
-    this.mod2Filter = ctx.createBiquadFilter();
-    this.mod2Filter.type = 'lowpass';
-    this.mod2Filter.frequency.value = 9500;
-    this.mod2Filter.Q.value = 0.7;
-    this.mod2DelayL = ctx.createDelay(0.08);
-    this.mod2DelayL.delayTime.value = 0.012;
-    this.mod2DelayR = ctx.createDelay(0.08);
-    this.mod2DelayR.delayTime.value = 0.016;
-    this.mod2FeedbackL = ctx.createGain();
-    this.mod2FeedbackL.gain.value = 0;
-    this.mod2FeedbackR = ctx.createGain();
-    this.mod2FeedbackR.gain.value = 0;
-
-    this.mod2Lfo = ctx.createOscillator();
-    this.mod2Lfo.type = 'sine';
-    this.mod2Lfo.frequency.value = 1.6;
-    this.mod2DelayDepthL = ctx.createGain();
-    this.mod2DelayDepthL.gain.value = 0;
-    this.mod2DelayDepthR = ctx.createGain();
-    this.mod2DelayDepthR.gain.value = 0;
-    this.mod2FilterDepth = ctx.createGain();
-    this.mod2FilterDepth.gain.value = 0;
-    this.mod2PanDepth = ctx.createGain();
-    this.mod2PanDepth.gain.value = 0;
-
-    this.mod2Lfo.connect(this.mod2DelayDepthL);
-    this.mod2DelayDepthL.connect(this.mod2DelayL.delayTime);
-    this.mod2Lfo.connect(this.mod2DelayDepthR);
-    this.mod2DelayDepthR.connect(this.mod2DelayR.delayTime);
-    this.mod2Lfo.connect(this.mod2FilterDepth);
-    this.mod2FilterDepth.connect(this.mod2Filter.frequency);
-    this.mod2Lfo.connect(this.mod2PanDepth);
-    this.mod2PanDepth.connect(this.mod2Pan.pan);
-    this.mod2Lfo.start();
-
-    const mod2Splitter = ctx.createChannelSplitter(2);
-    const mod2Merger = ctx.createChannelMerger(2);
-    this.mod1Out.connect(this.mod2Dry);
-    this.mod2Dry.connect(this.mod2Pan);
-
-    this.mod1Out.connect(this.mod2Filter);
-    this.mod2Filter.connect(mod2Splitter);
-    mod2Splitter.connect(this.mod2DelayL, 0);
-    mod2Splitter.connect(this.mod2DelayR, 1);
-    this.mod2DelayL.connect(this.mod2FeedbackL);
-    this.mod2FeedbackL.connect(this.mod2DelayL);
-    this.mod2DelayR.connect(this.mod2FeedbackR);
-    this.mod2FeedbackR.connect(this.mod2DelayR);
-    this.mod2DelayL.connect(mod2Merger, 0, 0);
-    this.mod2DelayR.connect(mod2Merger, 0, 1);
-    mod2Merger.connect(this.mod2Wet);
-
-    const postModBus = ctx.createGain();
-    this.mod2Pan.connect(postModBus);
-    this.mod2Wet.connect(postModBus);
-
-    // Stereo Delay + Analog Filter + Delay FX Modulation
-    this.delayLeft = ctx.createDelay(1.6);
-    this.delayRight = ctx.createDelay(1.6);
-    this.delayFeedbackL = ctx.createGain();
-    this.delayFeedbackR = ctx.createGain();
-    this.delayFilter = ctx.createBiquadFilter();
-    this.delayFilter.type = 'lowpass';
-    this.delayFilter.frequency.value = 19000;
-    this.delayAnalogFilter = ctx.createBiquadFilter();
-    this.delayAnalogFilter.type = 'lowpass';
-    this.delayAnalogFilter.frequency.value = 18500;
-    this.delayModDelay = ctx.createDelay(0.06);
-    this.delayModDelay.delayTime.value = 0;
-    this.delayModLfo = ctx.createOscillator();
-    this.delayModLfo.type = 'sine';
-    this.delayModLfo.frequency.value = 1.5;
-    this.delayModDepth = ctx.createGain();
-    this.delayModDepth.gain.value = 0;
-    this.delayModLfo.connect(this.delayModDepth);
-    this.delayModDepth.connect(this.delayModDelay.delayTime);
-    this.delayModLfo.start();
-    this.delayMix = ctx.createGain();
-    this.delayMix.gain.value = 0;
-    this.delaySpaceSend = ctx.createGain();
-    this.delaySpaceSend.gain.value = 0;
-
-    const delayMerger = ctx.createChannelMerger(2);
-    const delaySplitter = ctx.createChannelSplitter(2);
-    postModBus.connect(delaySplitter);
-    delaySplitter.connect(this.delayLeft, 0);
-    delaySplitter.connect(this.delayRight, 1);
-
-    this.delayLeft.connect(this.delayFeedbackL);
-    this.delayFeedbackL.connect(this.delayRight);
-    this.delayRight.connect(this.delayFeedbackR);
-    this.delayFeedbackR.connect(this.delayLeft);
-
-    this.delayLeft.connect(delayMerger, 0, 0);
-    this.delayRight.connect(delayMerger, 0, 1);
-    delayMerger.connect(this.delayFilter);
-    this.delayFilter.connect(this.delayAnalogFilter);
-    this.delayAnalogFilter.connect(this.delayModDelay);
-    this.delayModDelay.connect(this.delayMix);
-
-    // Reverb + Bright/Dark Filter + Chorale Shimmer
-    this.reverbConvolver = ctx.createConvolver();
-    this.reverbConvolver.buffer = this.buildImpulseResponse('HALL', true);
-    this.reverbFilter = ctx.createBiquadFilter();
-    this.reverbFilter.type = 'lowpass';
-    this.reverbFilter.frequency.value = 9200;
-    this.reverbMix = ctx.createGain();
-    this.reverbMix.gain.value = 0.35;
-
-    this.reverbChoraleDelay = ctx.createDelay(0.05);
-    this.reverbChoraleDelay.delayTime.value = 0.012;
-    this.reverbChoraleLfo = ctx.createOscillator();
-    this.reverbChoraleLfo.type = 'sine';
-    this.reverbChoraleLfo.frequency.value = 0.72;
-    this.reverbChoraleDepth = ctx.createGain();
-    this.reverbChoraleDepth.gain.value = 0;
-    this.reverbChoraleWet = ctx.createGain();
-    this.reverbChoraleWet.gain.value = 0;
-    this.reverbChoraleLfo.connect(this.reverbChoraleDepth);
-    this.reverbChoraleDepth.connect(this.reverbChoraleDelay.delayTime);
-    this.reverbChoraleLfo.start();
-
-    postModBus.connect(this.reverbConvolver);
-    this.delayMix.connect(this.reverbConvolver);
-    this.delayMix.connect(this.delaySpaceSend);
-    this.delaySpaceSend.connect(this.reverbConvolver);
-    this.reverbConvolver.connect(this.reverbFilter);
-    this.reverbFilter.connect(this.reverbMix);
-    this.reverbFilter.connect(this.reverbChoraleDelay);
-    this.reverbChoraleDelay.connect(this.reverbChoraleWet);
-    this.reverbChoraleWet.connect(this.reverbMix);
-
     this.masterCompressor = ctx.createDynamicsCompressor();
     this.masterCompressor.threshold.value = -8;
     this.masterCompressor.knee.value = 12;
@@ -613,9 +684,12 @@ export class NordAudioEngine {
     this.analyser.fftSize = 1024;
     this.analyser.smoothingTimeConstant = 0.82;
 
-    postModBus.connect(this.masterCompressor);
-    this.delayMix.connect(this.masterCompressor);
-    this.reverbMix.connect(this.masterCompressor);
+    // Independent per-section Layer FX chains (no cross-bleed between Organ, Piano, Synth)
+    this.layerFxChains = {
+      organ: this.createLayerFxChain(this.rotaryPan, this.masterCompressor),
+      piano: this.createLayerFxChain(this.pianoCompMakeup, this.masterCompressor),
+      synth: this.createLayerFxChain(this.synthBus, this.masterCompressor),
+    };
 
     this.masterCompressor.connect(this.masterGain);
     this.masterGain.connect(this.analyser);
@@ -624,7 +698,11 @@ export class NordAudioEngine {
     if (this.organState) this.syncOrgan(this.organState);
     if (this.pianoState) this.syncPiano(this.pianoState);
     if (this.synthState) this.syncSynth(this.synthState);
-    if (this.effectsState) this.syncEffects(this.effectsState);
+    if (this.effectsBySectionState) {
+      this.syncEffectsBySection(this.effectsBySectionState);
+    } else if (this.effectsState) {
+      this.syncEffects(this.effectsState);
+    }
     if (this.masterState) this.syncMaster(this.masterState);
   }
 
@@ -661,7 +739,11 @@ export class NordAudioEngine {
   public syncMorph(morph: { wheel: boolean; at: boolean; ped: boolean }) {
     this.morphState = morph;
     if (this.synthState) this.syncSynth(this.synthState);
-    if (this.effectsState) this.syncEffects(this.effectsState);
+    if (this.effectsBySectionState) {
+      this.syncEffectsBySection(this.effectsBySectionState);
+    } else if (this.effectsState) {
+      this.syncEffects(this.effectsState);
+    }
   }
 
   private getEffectiveModWheel(): number {
@@ -905,8 +987,23 @@ export class NordAudioEngine {
     }
   }
 
+  public syncEffectsBySection(map: EffectsBySection) {
+    this.effectsBySectionState = map;
+    if (!this.ctx || !this.layerFxChains) return;
+    for (const sec of FX_SECTIONS) {
+      this.applyEffectsToChain(this.layerFxChains[sec], map[sec]);
+    }
+  }
+
   public syncEffects(fx: EffectsState) {
     this.effectsState = fx;
+    if (!this.ctx || !this.layerFxChains) return;
+    for (const sec of FX_SECTIONS) {
+      this.applyEffectsToChain(this.layerFxChains[sec], fx);
+    }
+  }
+
+  private applyEffectsToChain(chain: LayerFxChain, fx: EffectsState) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
@@ -916,114 +1013,87 @@ export class NordAudioEngine {
     const beatSec = 60 / bpm;
 
     // 1. AMP SIM / EQ / TO ROTARY / LP & HP FILTER
-    if (
-      this.ampDriveNode &&
-      this.ampFilter &&
-      this.ampBass &&
-      this.ampMid &&
-      this.ampTreble &&
-      this.ampRotaryFilter &&
-      this.ampRotaryPan &&
-      this.ampRotaryLfo &&
-      this.ampRotaryPanDepth &&
-      this.ampRotaryFilterDepth
-    ) {
-      if (fxOn && fx.amp.enabled) {
-        const model = fx.amp.model;
-        const ampVar = fx.amp.variation ?? false;
-        const isFilter = model === 'LP' || model === 'HP';
-        const isRotary = model === 'ROTARY';
-        const freqHz = 200 * Math.pow(40, Math.max(0, Math.min(1, fx.amp.midFreq))); // 200Hz .. 8000Hz
+    if (fxOn && fx.amp.enabled) {
+      const model = fx.amp.model;
+      const ampVar = fx.amp.variation ?? false;
+      const isFilter = model === 'LP' || model === 'HP';
+      const isRotary = model === 'ROTARY';
+      const freqHz = 200 * Math.pow(40, Math.max(0, Math.min(1, fx.amp.midFreq))); // 200Hz .. 8000Hz
 
-        const modelDriveBoost =
-          model === 'SMALL' ? 0.28 : model === 'TWIN' ? 0.14 : model === 'JC' ? 0.04 : 0.1;
-        this.ampDriveNode.curve = this.makeDistortionCurve(
-          0.015 + (fx.amp.drive + (isFilter ? 0 : modelDriveBoost)) * (ampVar ? 0.72 : 0.56)
+      const modelDriveBoost =
+        model === 'SMALL' ? 0.28 : model === 'TWIN' ? 0.14 : model === 'JC' ? 0.04 : 0.1;
+      chain.ampDriveNode.curve = this.makeDistortionCurve(
+        0.015 + (fx.amp.drive + (isFilter ? 0 : modelDriveBoost)) * (ampVar ? 0.72 : 0.56)
+      );
+
+      if (isFilter) {
+        chain.ampFilter.type = model === 'LP' ? 'lowpass' : 'highpass';
+        chain.ampFilter.frequency.setTargetAtTime(freqHz, now, 0.03);
+        chain.ampFilter.Q.setTargetAtTime(
+          0.7 + fx.amp.mid * 13 + (ampVar ? 4 : 0),
+          now,
+          0.03
         );
-
-        if (isFilter) {
-          this.ampFilter.type = model === 'LP' ? 'lowpass' : 'highpass';
-          this.ampFilter.frequency.setTargetAtTime(freqHz, now, 0.03);
-          this.ampFilter.Q.setTargetAtTime(
-            0.7 + fx.amp.mid * 13 + (ampVar ? 4 : 0),
-            now,
-            0.03
-          );
-          this.ampMid.gain.setTargetAtTime(0, now, 0.03);
-        } else {
-          this.ampFilter.type = 'lowpass';
-          this.ampFilter.frequency.setTargetAtTime(19500, now, 0.03);
-          this.ampFilter.Q.setTargetAtTime(0.6, now, 0.03);
-          this.ampMid.frequency.setTargetAtTime(freqHz, now, 0.03);
-          this.ampMid.Q.setTargetAtTime(ampVar ? 1.8 : 1.0, now, 0.03);
-          this.ampMid.gain.setTargetAtTime((fx.amp.mid - 0.5) * 15, now, 0.03);
-        }
-
-        const bassFreq = model === 'SMALL' ? 185 : model === 'JC' ? 130 : 115;
-        const trebleFreq = model === 'JC' ? 4200 : model === 'SMALL' ? 2900 : 3300;
-        this.ampBass.frequency.setTargetAtTime(bassFreq, now, 0.03);
-        this.ampTreble.frequency.setTargetAtTime(trebleFreq, now, 0.03);
-        this.ampBass.gain.setTargetAtTime((fx.amp.bass - 0.5) * 16, now, 0.03);
-        this.ampTreble.gain.setTargetAtTime((fx.amp.treble - 0.5) * 16, now, 0.03);
-
-        if (isRotary) {
-          this.ampRotaryLfo.frequency.setTargetAtTime(ampVar ? 6.2 : 0.95, now, 0.25);
-          this.ampRotaryFilter.frequency.setTargetAtTime(3200, now, 0.08);
-          this.ampRotaryPanDepth.gain.setTargetAtTime(0.68, now, 0.08);
-          this.ampRotaryFilterDepth.gain.setTargetAtTime(1600, now, 0.08);
-        } else {
-          this.ampRotaryFilter.frequency.setTargetAtTime(19500, now, 0.08);
-          this.ampRotaryPanDepth.gain.setTargetAtTime(0, now, 0.06);
-          this.ampRotaryFilterDepth.gain.setTargetAtTime(0, now, 0.06);
-          this.ampRotaryPan.pan.setTargetAtTime(0, now, 0.06);
-        }
+        chain.ampMid.gain.setTargetAtTime(0, now, 0.03);
       } else {
-        this.ampDriveNode.curve = this.makeDistortionCurve(0.005);
-        this.ampFilter.type = 'lowpass';
-        this.ampFilter.frequency.setTargetAtTime(19500, now, 0.03);
-        this.ampFilter.Q.setTargetAtTime(0.6, now, 0.03);
-        this.ampBass.gain.setTargetAtTime(0, now, 0.03);
-        this.ampMid.gain.setTargetAtTime(0, now, 0.03);
-        this.ampTreble.gain.setTargetAtTime(0, now, 0.03);
-        this.ampRotaryFilter.frequency.setTargetAtTime(19500, now, 0.06);
-        this.ampRotaryPanDepth.gain.setTargetAtTime(0, now, 0.06);
-        this.ampRotaryFilterDepth.gain.setTargetAtTime(0, now, 0.06);
-        this.ampRotaryPan.pan.setTargetAtTime(0, now, 0.06);
+        chain.ampFilter.type = 'lowpass';
+        chain.ampFilter.frequency.setTargetAtTime(19500, now, 0.03);
+        chain.ampFilter.Q.setTargetAtTime(0.6, now, 0.03);
+        chain.ampMid.frequency.setTargetAtTime(freqHz, now, 0.03);
+        chain.ampMid.Q.setTargetAtTime(ampVar ? 1.8 : 1.0, now, 0.03);
+        chain.ampMid.gain.setTargetAtTime((fx.amp.mid - 0.5) * 15, now, 0.03);
       }
+
+      const bassFreq = model === 'SMALL' ? 185 : model === 'JC' ? 130 : 115;
+      const trebleFreq = model === 'JC' ? 4200 : model === 'SMALL' ? 2900 : 3300;
+      chain.ampBass.frequency.setTargetAtTime(bassFreq, now, 0.03);
+      chain.ampTreble.frequency.setTargetAtTime(trebleFreq, now, 0.03);
+      chain.ampBass.gain.setTargetAtTime((fx.amp.bass - 0.5) * 16, now, 0.03);
+      chain.ampTreble.gain.setTargetAtTime((fx.amp.treble - 0.5) * 16, now, 0.03);
+
+      if (isRotary) {
+        chain.ampRotaryLfo.frequency.setTargetAtTime(ampVar ? 6.2 : 0.95, now, 0.25);
+        chain.ampRotaryFilter.frequency.setTargetAtTime(3200, now, 0.08);
+        chain.ampRotaryPanDepth.gain.setTargetAtTime(0.68, now, 0.08);
+        chain.ampRotaryFilterDepth.gain.setTargetAtTime(1600, now, 0.08);
+      } else {
+        chain.ampRotaryFilter.frequency.setTargetAtTime(19500, now, 0.08);
+        chain.ampRotaryPanDepth.gain.setTargetAtTime(0, now, 0.06);
+        chain.ampRotaryFilterDepth.gain.setTargetAtTime(0, now, 0.06);
+        chain.ampRotaryPan.pan.setTargetAtTime(0, now, 0.06);
+      }
+    } else {
+      chain.ampDriveNode.curve = this.makeDistortionCurve(0.005);
+      chain.ampFilter.type = 'lowpass';
+      chain.ampFilter.frequency.setTargetAtTime(19500, now, 0.03);
+      chain.ampFilter.Q.setTargetAtTime(0.6, now, 0.03);
+      chain.ampBass.gain.setTargetAtTime(0, now, 0.03);
+      chain.ampMid.gain.setTargetAtTime(0, now, 0.03);
+      chain.ampTreble.gain.setTargetAtTime(0, now, 0.03);
+      chain.ampRotaryFilter.frequency.setTargetAtTime(19500, now, 0.06);
+      chain.ampRotaryPanDepth.gain.setTargetAtTime(0, now, 0.06);
+      chain.ampRotaryFilterDepth.gain.setTargetAtTime(0, now, 0.06);
+      chain.ampRotaryPan.pan.setTargetAtTime(0, now, 0.06);
     }
 
     // 2. DEDICATED LAYER FX COMPRESSOR (Threshold + Ratio + Auto-Makeup)
-    if (this.fxCompressor && this.fxCompMakeup) {
-      if (fxOn && fx.comp.enabled && fx.comp.amount > 0.01) {
-        const amt = Math.max(0, Math.min(1, fx.comp.amount));
-        const fast = fx.comp.fast ?? false;
-        this.fxCompressor.threshold.setTargetAtTime(-4 - amt * 32, now, 0.03);
-        this.fxCompressor.ratio.setTargetAtTime(2 + amt * 10, now, 0.03);
-        this.fxCompressor.knee.setTargetAtTime(fast ? 6 : 12, now, 0.03);
-        this.fxCompressor.attack.setTargetAtTime(fast ? 0.002 : 0.024, now, 0.02);
-        this.fxCompressor.release.setTargetAtTime(fast ? 0.08 : 0.28, now, 0.02);
-        this.fxCompMakeup.gain.setTargetAtTime(1 + amt * 1.15, now, 0.03);
-      } else {
-        this.fxCompressor.threshold.setTargetAtTime(0, now, 0.03);
-        this.fxCompressor.ratio.setTargetAtTime(1, now, 0.03);
-        this.fxCompMakeup.gain.setTargetAtTime(1.0, now, 0.03);
-      }
+    if (fxOn && fx.comp.enabled && fx.comp.amount > 0.01) {
+      const amt = Math.max(0, Math.min(1, fx.comp.amount));
+      const fast = fx.comp.fast ?? false;
+      chain.fxCompressor.threshold.setTargetAtTime(-4 - amt * 32, now, 0.03);
+      chain.fxCompressor.ratio.setTargetAtTime(2 + amt * 10, now, 0.03);
+      chain.fxCompressor.knee.setTargetAtTime(fast ? 6 : 12, now, 0.03);
+      chain.fxCompressor.attack.setTargetAtTime(fast ? 0.002 : 0.024, now, 0.02);
+      chain.fxCompressor.release.setTargetAtTime(fast ? 0.08 : 0.28, now, 0.02);
+      chain.fxCompMakeup.gain.setTargetAtTime(1 + amt * 1.15, now, 0.03);
+    } else {
+      chain.fxCompressor.threshold.setTargetAtTime(0, now, 0.03);
+      chain.fxCompressor.ratio.setTargetAtTime(1, now, 0.03);
+      chain.fxCompMakeup.gain.setTargetAtTime(1.0, now, 0.03);
     }
 
     // 3. MOD 1 (Independent Chain: RM, TREM, A-PAN, A-WAH, WAH, PUMP)
-    if (
-      this.mod1DryGain &&
-      this.mod1Filter &&
-      this.mod1TremoloGain &&
-      this.mod1Pan &&
-      this.mod1RmGain &&
-      this.mod1RmCarrier &&
-      this.mod1RmDepth &&
-      this.mod1Lfo &&
-      this.mod1PanDepth &&
-      this.mod1TremDepth &&
-      this.mod1WahDepth
-    ) {
+    {
       const mod1Active = fxOn && fx.mod1.enabled;
       const amt = Math.min(1, Math.max(0, fx.mod1.amount + morphWheel * 0.35));
       const rateNorm = fx.mod1.rate;
@@ -1036,217 +1106,188 @@ export class NordAudioEngine {
       const freeRateHz = 0.25 + Math.pow(rateNorm, 1.35) * 9.5;
       const lfoHz = mstClk ? clkRateHz : freeRateHz;
 
-      // Zero all mod1 modulation depths first; each mode enables only its own path
-      this.mod1PanDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod1TremDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod1WahDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod1RmDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod1RmGain.gain.setTargetAtTime(0, now, 0.02);
-      this.mod1Pan.pan.setTargetAtTime(0, now, 0.02);
+      chain.mod1PanDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod1TremDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod1WahDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod1RmDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod1RmGain.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod1Pan.pan.setTargetAtTime(0, now, 0.02);
 
       if (!mod1Active || amt <= 0.005) {
-        this.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
-        this.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
-        this.mod1Filter.type = 'lowpass';
-        this.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
-        this.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
+        chain.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
+        chain.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
+        chain.mod1Filter.type = 'lowpass';
+        chain.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
+        chain.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
       } else {
-        this.mod1Lfo.frequency.setTargetAtTime(lfoHz, now, 0.03);
+        chain.mod1Lfo.frequency.setTargetAtTime(lfoHz, now, 0.03);
         const type = fx.mod1.type;
 
         if (type === 'RM') {
-          this.mod1Lfo.type = 'sine';
-          const carrierHz = 48 * Math.pow(24, rateNorm); // 48Hz .. 1152Hz
-          this.mod1RmCarrier.type = variation ? 'triangle' : 'sine';
-          this.mod1RmCarrier.frequency.setTargetAtTime(carrierHz, now, 0.03);
-          this.mod1RmDepth.gain.setTargetAtTime(amt * 1.15, now, 0.02);
-          this.mod1DryGain.gain.setTargetAtTime(Math.max(0.12, 1 - amt * 0.88), now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
-          this.mod1Filter.type = 'lowpass';
-          this.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
-          this.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod1Lfo.type = 'sine';
+          const carrierHz = 48 * Math.pow(24, rateNorm);
+          chain.mod1RmCarrier.type = variation ? 'triangle' : 'sine';
+          chain.mod1RmCarrier.frequency.setTargetAtTime(carrierHz, now, 0.03);
+          chain.mod1RmDepth.gain.setTargetAtTime(amt * 1.15, now, 0.02);
+          chain.mod1DryGain.gain.setTargetAtTime(Math.max(0.12, 1 - amt * 0.88), now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1Filter.type = 'lowpass';
+          chain.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
+          chain.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
         } else if (type === 'TREM') {
-          this.mod1Lfo.type = variation ? 'triangle' : 'sine';
+          chain.mod1Lfo.type = variation ? 'triangle' : 'sine';
           const depth = amt * 0.46;
-          this.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1 - depth, now, 0.02);
-          this.mod1TremDepth.gain.setTargetAtTime(depth, now, 0.02);
-          this.mod1Filter.type = 'lowpass';
-          this.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
-          this.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1 - depth, now, 0.02);
+          chain.mod1TremDepth.gain.setTargetAtTime(depth, now, 0.02);
+          chain.mod1Filter.type = 'lowpass';
+          chain.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
+          chain.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
         } else if (type === 'A-PAN') {
-          this.mod1Lfo.type = variation ? 'triangle' : 'sine';
-          this.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
-          this.mod1PanDepth.gain.setTargetAtTime(amt * 0.94, now, 0.02);
-          this.mod1Filter.type = 'lowpass';
-          this.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
-          this.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod1Lfo.type = variation ? 'triangle' : 'sine';
+          chain.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1PanDepth.gain.setTargetAtTime(amt * 0.94, now, 0.02);
+          chain.mod1Filter.type = 'lowpass';
+          chain.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
+          chain.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
         } else if (type === 'A-WAH') {
-          this.mod1Lfo.type = 'sine';
-          this.mod1Filter.type = variation ? 'lowpass' : 'bandpass';
-          this.mod1Filter.Q.setTargetAtTime(variation ? 6.2 : 4.2, now, 0.03);
-          this.mod1Filter.frequency.setTargetAtTime(680 + amt * 560, now, 0.03);
-          this.mod1WahDepth.gain.setTargetAtTime(350 + amt * 1650, now, 0.03);
-          this.mod1DryGain.gain.setTargetAtTime(variation ? 1.1 : 1.75, now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1Lfo.type = 'sine';
+          chain.mod1Filter.type = variation ? 'lowpass' : 'bandpass';
+          chain.mod1Filter.Q.setTargetAtTime(variation ? 6.2 : 4.2, now, 0.03);
+          chain.mod1Filter.frequency.setTargetAtTime(680 + amt * 560, now, 0.03);
+          chain.mod1WahDepth.gain.setTargetAtTime(350 + amt * 1650, now, 0.03);
+          chain.mod1DryGain.gain.setTargetAtTime(variation ? 1.1 : 1.75, now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
         } else if (type === 'WAH') {
-          this.mod1Lfo.type = 'sine';
-          const wahFreq = 260 * Math.pow(14, Math.min(1, amt)); // 260Hz .. 3640Hz pedal sweep
-          this.mod1Filter.type = variation ? 'lowpass' : 'bandpass';
-          this.mod1Filter.Q.setTargetAtTime(variation ? 6.8 : 5.0, now, 0.03);
-          this.mod1Filter.frequency.setTargetAtTime(wahFreq, now, 0.025);
-          this.mod1DryGain.gain.setTargetAtTime(variation ? 1.1 : 1.75, now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1Lfo.type = 'sine';
+          const wahFreq = 260 * Math.pow(14, Math.min(1, amt));
+          chain.mod1Filter.type = variation ? 'lowpass' : 'bandpass';
+          chain.mod1Filter.Q.setTargetAtTime(variation ? 6.8 : 5.0, now, 0.03);
+          chain.mod1Filter.frequency.setTargetAtTime(wahFreq, now, 0.025);
+          chain.mod1DryGain.gain.setTargetAtTime(variation ? 1.1 : 1.75, now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1.0, now, 0.02);
         } else {
-          // PUMP (Sidechain rhythmic ducking curve)
-          this.mod1Lfo.type = 'sawtooth';
+          chain.mod1Lfo.type = 'sawtooth';
           const depth = amt * 0.48;
-          this.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
-          this.mod1TremoloGain.gain.setTargetAtTime(1 - depth, now, 0.02);
-          this.mod1TremDepth.gain.setTargetAtTime(variation ? -depth : depth, now, 0.02);
-          this.mod1Filter.type = 'lowpass';
-          this.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
-          this.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod1DryGain.gain.setTargetAtTime(1.0, now, 0.02);
+          chain.mod1TremoloGain.gain.setTargetAtTime(1 - depth, now, 0.02);
+          chain.mod1TremDepth.gain.setTargetAtTime(variation ? -depth : depth, now, 0.02);
+          chain.mod1Filter.type = 'lowpass';
+          chain.mod1Filter.frequency.setTargetAtTime(19500, now, 0.02);
+          chain.mod1Filter.Q.setTargetAtTime(0.7, now, 0.02);
         }
       }
     }
 
     // 4. MOD 2 (Independent Stereo Chain: CHOR, FLANG, PHAS, VIBE, ENS, SPIN)
-    if (
-      this.mod2Dry &&
-      this.mod2Wet &&
-      this.mod2Pan &&
-      this.mod2Filter &&
-      this.mod2DelayL &&
-      this.mod2DelayR &&
-      this.mod2FeedbackL &&
-      this.mod2FeedbackR &&
-      this.mod2Lfo &&
-      this.mod2DelayDepthL &&
-      this.mod2DelayDepthR &&
-      this.mod2FilterDepth &&
-      this.mod2PanDepth
-    ) {
+    {
       const mod2Active = fxOn && fx.mod2.enabled && fx.mod2.amount > 0.01;
       const amt = Math.min(1, Math.max(0, fx.mod2.amount + morphWheel * 0.35));
       const rateHz = 0.15 + Math.pow(fx.mod2.rate, 1.3) * 7.8;
       const variation = fx.mod2.variation ?? false;
 
-      this.mod2DelayDepthL.gain.setTargetAtTime(0, now, 0.02);
-      this.mod2DelayDepthR.gain.setTargetAtTime(0, now, 0.02);
-      this.mod2FilterDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod2PanDepth.gain.setTargetAtTime(0, now, 0.02);
-      this.mod2Pan.pan.setTargetAtTime(0, now, 0.02);
+      chain.mod2DelayDepthL.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod2DelayDepthR.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod2FilterDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod2PanDepth.gain.setTargetAtTime(0, now, 0.02);
+      chain.mod2Pan.pan.setTargetAtTime(0, now, 0.02);
 
       if (!mod2Active) {
-        this.mod2Dry.gain.setTargetAtTime(1.0, now, 0.03);
-        this.mod2Wet.gain.setTargetAtTime(0, now, 0.03);
-        this.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
-        this.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
-        this.mod2Filter.type = 'lowpass';
-        this.mod2Filter.frequency.setTargetAtTime(9500, now, 0.02);
+        chain.mod2Dry.gain.setTargetAtTime(1.0, now, 0.03);
+        chain.mod2Wet.gain.setTargetAtTime(0, now, 0.03);
+        chain.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
+        chain.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
+        chain.mod2Filter.type = 'lowpass';
+        chain.mod2Filter.frequency.setTargetAtTime(9500, now, 0.02);
       } else {
-        this.mod2Lfo.frequency.setTargetAtTime(rateHz, now, 0.03);
+        chain.mod2Lfo.frequency.setTargetAtTime(rateHz, now, 0.03);
         const type = fx.mod2.type;
 
         if (type === 'CHOR') {
-          this.mod2Filter.type = 'lowpass';
-          this.mod2Filter.frequency.setTargetAtTime(6800, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.013, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.018, now, 0.02);
+          chain.mod2Filter.type = 'lowpass';
+          chain.mod2Filter.frequency.setTargetAtTime(6800, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.013, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.018, now, 0.02);
           const d = (variation ? 0.0052 : 0.0032) * amt;
-          this.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
-          this.mod2DelayDepthR.gain.setTargetAtTime(-d, now, 0.02);
-          this.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(0.82, now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.68 * amt, now, 0.02);
+          chain.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2DelayDepthR.gain.setTargetAtTime(-d, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(0.82, now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.68 * amt, now, 0.02);
         } else if (type === 'FLANG') {
-          this.mod2Filter.type = 'lowpass';
-          this.mod2Filter.frequency.setTargetAtTime(8500, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.0026, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.0031, now, 0.02);
+          chain.mod2Filter.type = 'lowpass';
+          chain.mod2Filter.frequency.setTargetAtTime(8500, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.0026, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.0031, now, 0.02);
           const d = 0.0018 * amt;
-          this.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
-          this.mod2DelayDepthR.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2DelayDepthR.gain.setTargetAtTime(d, now, 0.02);
           const fb = variation ? 0.72 : 0.54;
-          this.mod2FeedbackL.gain.setTargetAtTime(fb, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(fb, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(0.72, now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.72 * amt, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(fb, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(fb, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(0.72, now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.72 * amt, now, 0.02);
         } else if (type === 'PHAS') {
-          this.mod2Filter.type = 'allpass';
-          this.mod2Filter.frequency.setTargetAtTime(980, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(variation ? 6.0 : 3.8, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.0004, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.0006, now, 0.02);
-          this.mod2FilterDepth.gain.setTargetAtTime(900 * amt, now, 0.02);
-          this.mod2FeedbackL.gain.setTargetAtTime(variation ? 0.3 : 0.14, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(variation ? 0.3 : 0.14, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(0.7, now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.85 * amt, now, 0.02);
+          chain.mod2Filter.type = 'allpass';
+          chain.mod2Filter.frequency.setTargetAtTime(980, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(variation ? 6.0 : 3.8, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.0004, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.0006, now, 0.02);
+          chain.mod2FilterDepth.gain.setTargetAtTime(900 * amt, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(variation ? 0.3 : 0.14, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(variation ? 0.3 : 0.14, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(0.7, now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.85 * amt, now, 0.02);
         } else if (type === 'VIBE') {
-          this.mod2Filter.type = 'lowpass';
-          this.mod2Filter.frequency.setTargetAtTime(variation ? 3200 : 5800, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(1.4, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.0085, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.0085, now, 0.02);
+          chain.mod2Filter.type = 'lowpass';
+          chain.mod2Filter.frequency.setTargetAtTime(variation ? 3200 : 5800, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(1.4, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.0085, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.0085, now, 0.02);
           const d = 0.0038 * amt;
-          this.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
-          this.mod2DelayDepthR.gain.setTargetAtTime(d, now, 0.02);
-          this.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(Math.max(0.04, 1 - amt * 0.96), now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.95, now, 0.02);
+          chain.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2DelayDepthR.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(0, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(0, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(Math.max(0.04, 1 - amt * 0.96), now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.95, now, 0.02);
         } else if (type === 'ENS') {
-          this.mod2Filter.type = 'lowpass';
-          this.mod2Filter.frequency.setTargetAtTime(7200, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.011, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.022, now, 0.02);
+          chain.mod2Filter.type = 'lowpass';
+          chain.mod2Filter.frequency.setTargetAtTime(7200, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(0.7, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.011, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.022, now, 0.02);
           const d = (variation ? 0.0062 : 0.0044) * amt;
-          this.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
-          this.mod2DelayDepthR.gain.setTargetAtTime(-d * 1.15, now, 0.02);
-          this.mod2FeedbackL.gain.setTargetAtTime(0.14, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(0.14, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(0.72, now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.82 * amt, now, 0.02);
+          chain.mod2DelayDepthL.gain.setTargetAtTime(d, now, 0.02);
+          chain.mod2DelayDepthR.gain.setTargetAtTime(-d * 1.15, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(0.14, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(0.14, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(0.72, now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.82 * amt, now, 0.02);
         } else {
-          // SPIN (Rotary-style stereo sweep)
-          this.mod2Filter.type = 'lowpass';
-          this.mod2Filter.frequency.setTargetAtTime(3200, now, 0.02);
-          this.mod2Filter.Q.setTargetAtTime(1.8, now, 0.02);
-          this.mod2DelayL.delayTime.setTargetAtTime(0.006, now, 0.02);
-          this.mod2DelayR.delayTime.setTargetAtTime(0.009, now, 0.02);
-          this.mod2PanDepth.gain.setTargetAtTime(amt * 0.85, now, 0.02);
-          this.mod2FilterDepth.gain.setTargetAtTime(1400 * amt, now, 0.02);
-          this.mod2DelayDepthL.gain.setTargetAtTime(0.0022 * amt, now, 0.02);
-          this.mod2DelayDepthR.gain.setTargetAtTime(-0.0022 * amt, now, 0.02);
-          this.mod2FeedbackL.gain.setTargetAtTime(variation ? 0.22 : 0.08, now, 0.02);
-          this.mod2FeedbackR.gain.setTargetAtTime(variation ? 0.22 : 0.08, now, 0.02);
-          this.mod2Dry.gain.setTargetAtTime(0.76, now, 0.02);
-          this.mod2Wet.gain.setTargetAtTime(0.65 * amt, now, 0.02);
+          chain.mod2Filter.type = 'lowpass';
+          chain.mod2Filter.frequency.setTargetAtTime(3200, now, 0.02);
+          chain.mod2Filter.Q.setTargetAtTime(1.8, now, 0.02);
+          chain.mod2DelayL.delayTime.setTargetAtTime(0.006, now, 0.02);
+          chain.mod2DelayR.delayTime.setTargetAtTime(0.009, now, 0.02);
+          chain.mod2PanDepth.gain.setTargetAtTime(amt * 0.85, now, 0.02);
+          chain.mod2FilterDepth.gain.setTargetAtTime(1400 * amt, now, 0.02);
+          chain.mod2DelayDepthL.gain.setTargetAtTime(0.0022 * amt, now, 0.02);
+          chain.mod2DelayDepthR.gain.setTargetAtTime(-0.0022 * amt, now, 0.02);
+          chain.mod2FeedbackL.gain.setTargetAtTime(variation ? 0.22 : 0.08, now, 0.02);
+          chain.mod2FeedbackR.gain.setTargetAtTime(variation ? 0.22 : 0.08, now, 0.02);
+          chain.mod2Dry.gain.setTargetAtTime(0.76, now, 0.02);
+          chain.mod2Wet.gain.setTargetAtTime(0.65 * amt, now, 0.02);
         }
       }
     }
 
     // 5. DELAY + MST CLK + EFFECTS (CHOR, VIBE, ENS, FLAM, SPACE) + FILTER + ANALOG
-    if (
-      this.delayLeft &&
-      this.delayRight &&
-      this.delayFeedbackL &&
-      this.delayFeedbackR &&
-      this.delayFilter &&
-      this.delayAnalogFilter &&
-      this.delayModDelay &&
-      this.delayModLfo &&
-      this.delayModDepth &&
-      this.delayMix &&
-      this.delaySpaceSend
-    ) {
+    {
       const dlyMults = [4, 3, 2, 1.5, 1, 0.75, 0.5, 0.375, 0.25, 0.125];
       const baseTempoSec = fx.delay.mstClk
         ? Math.min(
@@ -1269,66 +1310,66 @@ export class NordAudioEngine {
         ? Math.min(1.5, baseTempoSec + 0.024)
         : baseTempoSec;
 
-      this.delayLeft.delayTime.setTargetAtTime(leftSec, now, 0.04);
-      this.delayRight.delayTime.setTargetAtTime(rightSec, now, 0.04);
+      chain.delayLeft.delayTime.setTargetAtTime(leftSec, now, 0.04);
+      chain.delayRight.delayTime.setTargetAtTime(rightSec, now, 0.04);
 
       const fb = fxOn && fx.delay.enabled ? Math.min(0.84, fx.delay.feedback * 0.86) : 0;
-      this.delayFeedbackL.gain.setTargetAtTime(fb, now, 0.03);
-      this.delayFeedbackR.gain.setTargetAtTime(fb, now, 0.03);
+      chain.delayFeedbackL.gain.setTargetAtTime(fb, now, 0.03);
+      chain.delayFeedbackR.gain.setTargetAtTime(fb, now, 0.03);
 
       const dMode = fx.delay.filterMode ?? 'off';
       if (dMode === 'hp') {
-        this.delayFilter.type = 'highpass';
-        this.delayFilter.frequency.setTargetAtTime(780, now, 0.03);
-        this.delayFilter.Q.setTargetAtTime(0.9, now, 0.03);
+        chain.delayFilter.type = 'highpass';
+        chain.delayFilter.frequency.setTargetAtTime(780, now, 0.03);
+        chain.delayFilter.Q.setTargetAtTime(0.9, now, 0.03);
       } else if (dMode === 'lp') {
-        this.delayFilter.type = 'lowpass';
-        this.delayFilter.frequency.setTargetAtTime(1600, now, 0.03);
-        this.delayFilter.Q.setTargetAtTime(0.9, now, 0.03);
+        chain.delayFilter.type = 'lowpass';
+        chain.delayFilter.frequency.setTargetAtTime(1600, now, 0.03);
+        chain.delayFilter.Q.setTargetAtTime(0.9, now, 0.03);
       } else if (dMode === 'bp') {
-        this.delayFilter.type = 'bandpass';
-        this.delayFilter.frequency.setTargetAtTime(1150, now, 0.03);
-        this.delayFilter.Q.setTargetAtTime(1.4, now, 0.03);
+        chain.delayFilter.type = 'bandpass';
+        chain.delayFilter.frequency.setTargetAtTime(1150, now, 0.03);
+        chain.delayFilter.Q.setTargetAtTime(1.4, now, 0.03);
       } else {
-        this.delayFilter.type = 'lowpass';
-        this.delayFilter.frequency.setTargetAtTime(19000, now, 0.03);
-        this.delayFilter.Q.setTargetAtTime(0.5, now, 0.03);
+        chain.delayFilter.type = 'lowpass';
+        chain.delayFilter.frequency.setTargetAtTime(19000, now, 0.03);
+        chain.delayFilter.Q.setTargetAtTime(0.5, now, 0.03);
       }
 
-      this.delayAnalogFilter.frequency.setTargetAtTime(
+      chain.delayAnalogFilter.frequency.setTargetAtTime(
         fx.delay.analog ? 2000 : 18500,
         now,
         0.03
       );
 
       if (dlyFx === 'CHOR') {
-        this.delayModDelay.delayTime.setTargetAtTime(0.012, now, 0.02);
-        this.delayModLfo.frequency.setTargetAtTime(1.4, now, 0.02);
-        this.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.0042 : 0.0025, now, 0.02);
-        this.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.delayModDelay.delayTime.setTargetAtTime(0.012, now, 0.02);
+        chain.delayModLfo.frequency.setTargetAtTime(1.4, now, 0.02);
+        chain.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.0042 : 0.0025, now, 0.02);
+        chain.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
       } else if (dlyFx === 'VIBE') {
-        this.delayModDelay.delayTime.setTargetAtTime(0.009, now, 0.02);
-        this.delayModLfo.frequency.setTargetAtTime(4.2, now, 0.02);
-        this.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.0056 : 0.0038, now, 0.02);
-        this.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.delayModDelay.delayTime.setTargetAtTime(0.009, now, 0.02);
+        chain.delayModLfo.frequency.setTargetAtTime(4.2, now, 0.02);
+        chain.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.0056 : 0.0038, now, 0.02);
+        chain.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
       } else if (dlyFx === 'ENS') {
-        this.delayModDelay.delayTime.setTargetAtTime(0.014, now, 0.02);
-        this.delayModLfo.frequency.setTargetAtTime(2.1, now, 0.02);
-        this.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.005 : 0.0034, now, 0.02);
-        this.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.delayModDelay.delayTime.setTargetAtTime(0.014, now, 0.02);
+        chain.delayModLfo.frequency.setTargetAtTime(2.1, now, 0.02);
+        chain.delayModDepth.gain.setTargetAtTime(dlyVar ? 0.005 : 0.0034, now, 0.02);
+        chain.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
       } else if (dlyFx === 'SPACE') {
-        this.delayModDelay.delayTime.setTargetAtTime(0.013, now, 0.02);
-        this.delayModLfo.frequency.setTargetAtTime(0.7, now, 0.02);
-        this.delayModDepth.gain.setTargetAtTime(0.0026, now, 0.02);
-        this.delaySpaceSend.gain.setTargetAtTime(dlyVar ? 0.85 : 0.6, now, 0.03);
+        chain.delayModDelay.delayTime.setTargetAtTime(0.013, now, 0.02);
+        chain.delayModLfo.frequency.setTargetAtTime(0.7, now, 0.02);
+        chain.delayModDepth.gain.setTargetAtTime(0.0026, now, 0.02);
+        chain.delaySpaceSend.gain.setTargetAtTime(dlyVar ? 0.85 : 0.6, now, 0.03);
       } else {
-        this.delayModDelay.delayTime.setTargetAtTime(0, now, 0.02);
-        this.delayModDepth.gain.setTargetAtTime(0, now, 0.02);
-        this.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
+        chain.delayModDelay.delayTime.setTargetAtTime(0, now, 0.02);
+        chain.delayModDepth.gain.setTargetAtTime(0, now, 0.02);
+        chain.delaySpaceSend.gain.setTargetAtTime(0, now, 0.03);
       }
 
       const dlyWet = Math.min(1, fx.delay.dryWet + morphWheel * 0.25);
-      this.delayMix.gain.setTargetAtTime(
+      chain.delayMix.gain.setTargetAtTime(
         fxOn && fx.delay.enabled ? dlyWet * 0.68 : 0,
         now,
         0.03
@@ -1336,24 +1377,18 @@ export class NordAudioEngine {
     }
 
     // 6. REVERB + BRIGHT/DARK + VAR|CHORALE
-    if (
-      this.reverbConvolver &&
-      this.reverbMix &&
-      this.reverbFilter &&
-      this.reverbChoraleDepth &&
-      this.reverbChoraleWet
-    ) {
-      if (this.currentReverbType !== fx.reverb.type || this.currentReverbBright !== fx.reverb.bright) {
-        this.currentReverbType = fx.reverb.type;
-        this.currentReverbBright = fx.reverb.bright;
-        this.reverbConvolver.buffer = this.buildImpulseResponse(fx.reverb.type, fx.reverb.bright);
+    {
+      if (chain.currentReverbType !== fx.reverb.type || chain.currentReverbBright !== fx.reverb.bright) {
+        chain.currentReverbType = fx.reverb.type;
+        chain.currentReverbBright = fx.reverb.bright;
+        chain.reverbConvolver.buffer = this.buildImpulseResponse(fx.reverb.type, fx.reverb.bright);
       }
-      this.reverbFilter.frequency.setTargetAtTime(fx.reverb.bright ? 9600 : 1900, now, 0.04);
+      chain.reverbFilter.frequency.setTargetAtTime(fx.reverb.bright ? 9600 : 1900, now, 0.04);
       const chorale = fx.reverb.chorale ?? false;
-      this.reverbChoraleDepth.gain.setTargetAtTime(chorale ? 0.0028 : 0, now, 0.04);
-      this.reverbChoraleWet.gain.setTargetAtTime(chorale ? 0.58 : 0, now, 0.04);
+      chain.reverbChoraleDepth.gain.setTargetAtTime(chorale ? 0.0028 : 0, now, 0.04);
+      chain.reverbChoraleWet.gain.setTargetAtTime(chorale ? 0.58 : 0, now, 0.04);
       const revWet = Math.min(1, fx.reverb.dryWet + morphWheel * 0.2);
-      this.reverbMix.gain.setTargetAtTime(
+      chain.reverbMix.gain.setTargetAtTime(
         fxOn && fx.reverb.enabled ? revWet * 0.85 : 0,
         now,
         0.03
@@ -1439,7 +1474,9 @@ export class NordAudioEngine {
       if (prevMod !== master.modWheel && this.synthState) {
         this.syncSynth(this.synthState);
       }
-      if (this.effectsState) {
+      if (this.effectsBySectionState) {
+        this.syncEffectsBySection(this.effectsBySectionState);
+      } else if (this.effectsState) {
         this.syncEffects(this.effectsState);
       }
     }

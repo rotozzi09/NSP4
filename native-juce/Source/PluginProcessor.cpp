@@ -420,7 +420,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("mod1On", 1), "Mod 1 On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID("mod1Type", 1), "Mod 1 Type", 0, 3, 1));
+        juce::ParameterID("mod1Type", 1), "Mod 1 Type", 0, 5, 1));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("mod1Rate", 1), "Mod 1 Rate", 0.0f, 1.0f, 0.42f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -429,7 +429,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("mod2On", 1), "Mod 2 On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID("mod2Type", 1), "Mod 2 Type", 0, 3, 0));
+        juce::ParameterID("mod2Type", 1), "Mod 2 Type", 0, 5, 0));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("mod2Rate", 1), "Mod 2 Rate", 0.0f, 1.0f, 0.32f));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -441,6 +441,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
         juce::ParameterID("ampModel", 1), "Amp Model", 0, 5, 3));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("ampDrive", 1), "Amp Drive", 0.0f, 1.0f, 0.25f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("ampMidFreq", 1), "Amp Mid Freq", 0.0f, 1.0f, 0.50f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("ampBass", 1), "Amp Bass", 0.0f, 1.0f, 0.50f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("ampMid", 1), "Amp Mid", 0.0f, 1.0f, 0.50f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID("ampTreble", 1), "Amp Treble", 0.0f, 1.0f, 0.50f));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("delayOn", 1), "Delay On", false));
@@ -452,11 +460,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
         juce::ParameterID("delayWet", 1), "Delay Amount", 0.0f, 1.0f, 0.22f));
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("delayPingPong", 1), "Delay PingPong", true));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("delayFilter", 1), "Delay Filter", 0, 3, 0));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("delayAnalog", 1), "Delay Analog", false));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("compOn", 1), "Compressor On", false));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("compAmt", 1), "Compressor Amount", 0.0f, 1.0f, 0.28f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("compFast", 1), "Compressor Fast", false));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("reverbOn", 1), "Reverb On", false));
@@ -464,6 +478,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
         juce::ParameterID("reverbType", 1), "Reverb Type", 0, 5, 3));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("reverbWet", 1), "Reverb Amount", 0.0f, 1.0f, 0.28f));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("reverbBright", 1), "Reverb Bright", true));
 
     return { params.begin(), params.end() };
 }
@@ -540,19 +556,68 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     s.ampOn = getB("ampOn");
     s.ampModel = getI("ampModel");
     s.ampDrive = getF("ampDrive");
+    s.ampMidFreq = getF("ampMidFreq");
+    s.ampBass = getF("ampBass");
+    s.ampMid = getF("ampMid");
+    s.ampTreble = getF("ampTreble");
 
     s.delayOn = getB("delayOn");
     s.delayMs = getF("delayMs");
     s.delayFb = getF("delayFb");
     s.delayWet = getF("delayWet");
     s.delayPingPong = getB("delayPingPong");
+    s.delayFilter = getI("delayFilter");
+    s.delayAnalog = getB("delayAnalog");
 
     s.compOn = getB("compOn");
     s.compAmt = getF("compAmt");
+    s.compFast = getB("compFast");
 
     s.reverbOn = getB("reverbOn");
     s.reverbType = getI("reverbType");
     s.reverbWet = getF("reverbWet");
+    s.reverbBright = getB("reverbBright");
+
+    if (hasPerSectionFx_.load(std::memory_order_acquire)) {
+        const juce::ScopedTryLock tryFx(sectionFxLock_);
+        if (tryFx.isLocked()) {
+            audioSectionFxCache_ = sectionFxState_;
+        }
+        s.sectionFx = audioSectionFxCache_;
+    } else {
+        nord::SectionFxParams flat;
+        flat.fxOn = true;
+        flat.mod1On = s.mod1On;
+        flat.mod1Type = s.mod1Type;
+        flat.mod1Rate = s.mod1Rate;
+        flat.mod1Amt = s.mod1Amt;
+        flat.mod2On = s.mod2On;
+        flat.mod2Type = s.mod2Type;
+        flat.mod2Rate = s.mod2Rate;
+        flat.mod2Amt = s.mod2Amt;
+        flat.ampOn = s.ampOn;
+        flat.ampModel = s.ampModel;
+        flat.ampDrive = s.ampDrive;
+        flat.ampBass = s.ampBass;
+        flat.ampMid = s.ampMid;
+        flat.ampTreble = s.ampTreble;
+        flat.ampMidFreq = s.ampMidFreq;
+        flat.delayOn = s.delayOn;
+        flat.delayMs = s.delayMs;
+        flat.delayFb = s.delayFb;
+        flat.delayWet = s.delayWet;
+        flat.delayPingPong = s.delayPingPong;
+        flat.delayFilter = s.delayFilter;
+        flat.delayAnalog = s.delayAnalog;
+        flat.compOn = s.compOn;
+        flat.compAmt = s.compAmt;
+        flat.compFast = s.compFast;
+        flat.reverbOn = s.reverbOn;
+        flat.reverbType = s.reverbType;
+        flat.reverbWet = s.reverbWet;
+        flat.reverbBright = s.reverbBright;
+        s.sectionFx = { flat, flat, flat };
+    }
 
     return s;
 }
@@ -574,9 +639,20 @@ bool NordStage4Processor::isBusesLayoutSupported(const BusesLayout& layouts) con
 void NordStage4Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
 
-    const int sustainState = pendingSustainEvent_.exchange(-1, std::memory_order_acq_rel);
-    if (sustainState >= 0) {
-        midiMessages.addEvent(juce::MidiMessage::controllerEvent(1, 64, sustainState ? 127 : 0), 0);
+    if (pendingPanicEvent_.exchange(false, std::memory_order_acq_rel)) {
+        pendingSustainEvent_.store(-1, std::memory_order_release);
+        midiMessages.clear();
+        for (int ch = 1; ch <= 16; ++ch) {
+            midiMessages.addEvent(juce::MidiMessage::controllerEvent(ch, 64, 0), 0); // Sustain Off
+            midiMessages.addEvent(juce::MidiMessage::allNotesOff(ch), 0);            // CC 123
+            midiMessages.addEvent(juce::MidiMessage::allSoundOff(ch), 0);            // CC 120
+        }
+        dspEngine_.reset();
+    } else {
+        const int sustainState = pendingSustainEvent_.exchange(-1, std::memory_order_acq_rel);
+        if (sustainState >= 0) {
+            midiMessages.addEvent(juce::MidiMessage::controllerEvent(1, 64, sustainState ? 127 : 0), 0);
+        }
     }
 
     // Forward incoming physical MIDI CC messages to lock-free ring buffer for WebView MIDI Learn
@@ -688,19 +764,29 @@ void NordStage4Processor::loadFactoryProgram(int index) {
     setParamNormalized(apvts_, "ampOn", p.ampOn ? 1.f : 0.f);
     setParamNormalized(apvts_, "ampModel", static_cast<float>(p.ampModel));
     setParamNormalized(apvts_, "ampDrive", p.ampDrive);
+    setParamNormalized(apvts_, "ampMidFreq", 0.50f);
+    setParamNormalized(apvts_, "ampBass", 0.50f);
+    setParamNormalized(apvts_, "ampMid", 0.50f);
+    setParamNormalized(apvts_, "ampTreble", 0.50f);
 
     setParamNormalized(apvts_, "delayOn", p.delayOn ? 1.f : 0.f);
     setParamNormalized(apvts_, "delayMs", p.delayMs);
     setParamNormalized(apvts_, "delayFb", p.delayFb);
     setParamNormalized(apvts_, "delayWet", p.delayWet);
     setParamNormalized(apvts_, "delayPingPong", p.delayPingPong ? 1.f : 0.f);
+    setParamNormalized(apvts_, "delayFilter", 0.0f);
+    setParamNormalized(apvts_, "delayAnalog", 0.0f);
 
     setParamNormalized(apvts_, "compOn", p.compOn ? 1.f : 0.f);
     setParamNormalized(apvts_, "compAmt", p.compAmt);
+    setParamNormalized(apvts_, "compFast", 0.0f);
 
     setParamNormalized(apvts_, "reverbOn", p.reverbOn ? 1.f : 0.f);
     setParamNormalized(apvts_, "reverbType", static_cast<float>(p.reverbType));
     setParamNormalized(apvts_, "reverbWet", p.reverbWet);
+    setParamNormalized(apvts_, "reverbBright", 1.0f);
+
+    hasPerSectionFx_.store(false, std::memory_order_release);
 }
 
 void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
@@ -749,6 +835,75 @@ void NordStage4Processor::applyStateFromVar(const juce::var& payload) {
     synthSamplesA_.store(readBool("synthSamplesA", false));
     synthSamplesB_.store(readBool("synthSamplesB", false));
     synthSamplesC_.store(readBool("synthSamplesC", false));
+
+    if (obj->hasProperty("orgFxOn") || obj->hasProperty("pnoFxOn") || obj->hasProperty("synFxOn")) {
+        auto readSectionFx = [&obj](const char* prefix) -> nord::SectionFxParams {
+            const juce::String pfx(prefix);
+            auto b = [&](const char* suffix, bool defVal) {
+                const juce::Identifier id(pfx + suffix);
+                return obj->hasProperty(id) ? static_cast<bool>(obj->getProperty(id)) : defVal;
+            };
+            auto f = [&](const char* suffix, float defVal) {
+                const juce::Identifier id(pfx + suffix);
+                const float v = obj->hasProperty(id) ? static_cast<float>(obj->getProperty(id)) : defVal;
+                return std::isfinite(v) ? v : defVal;
+            };
+            auto i = [&](const char* suffix, int defVal) {
+                const juce::Identifier id(pfx + suffix);
+                return obj->hasProperty(id) ? static_cast<int>(obj->getProperty(id)) : defVal;
+            };
+
+            nord::SectionFxParams fx;
+            fx.fxOn = b("FxOn", true);
+
+            fx.mod1On = fx.fxOn && b("Mod1On", false);
+            fx.mod1Type = std::clamp(i("Mod1Type", 1), 0, 5);
+            fx.mod1Rate = std::clamp(f("Mod1Rate", 0.42f), 0.0f, 1.0f);
+            fx.mod1Amt = std::clamp(f("Mod1Amt", 0.35f), 0.0f, 1.0f);
+
+            fx.mod2On = fx.fxOn && b("Mod2On", false);
+            fx.mod2Type = std::clamp(i("Mod2Type", 0), 0, 5);
+            fx.mod2Rate = std::clamp(f("Mod2Rate", 0.32f), 0.0f, 1.0f);
+            fx.mod2Amt = std::clamp(f("Mod2Amt", 0.40f), 0.0f, 1.0f);
+
+            fx.ampOn = fx.fxOn && b("AmpOn", false);
+            fx.ampModel = std::clamp(i("AmpModel", 3), 0, 5);
+            fx.ampDrive = std::clamp(f("AmpDrive", 0.25f), 0.0f, 1.0f);
+            fx.ampMidFreq = std::clamp(f("AmpMidFreq", 0.50f), 0.0f, 1.0f);
+            fx.ampBass = std::clamp(f("AmpBass", 0.50f), 0.0f, 1.0f);
+            fx.ampMid = std::clamp(f("AmpMid", 0.50f), 0.0f, 1.0f);
+            fx.ampTreble = std::clamp(f("AmpTreble", 0.50f), 0.0f, 1.0f);
+
+            fx.delayOn = fx.fxOn && b("DelayOn", false);
+            fx.delayMs = std::clamp(f("DelayMs", 340.0f), 20.0f, 1900.0f);
+            fx.delayFb = std::clamp(f("DelayFb", 0.30f), 0.0f, 0.88f);
+            fx.delayWet = std::clamp(f("DelayWet", 0.22f), 0.0f, 1.0f);
+            fx.delayPingPong = b("DelayPingPong", true);
+            fx.delayFilter = std::clamp(i("DelayFilter", 0), 0, 3);
+            fx.delayAnalog = b("DelayAnalog", false);
+
+            fx.compOn = fx.fxOn && b("CompOn", false);
+            fx.compAmt = std::clamp(f("CompAmt", 0.28f), 0.0f, 1.0f);
+            fx.compFast = b("CompFast", false);
+
+            fx.reverbOn = fx.fxOn && b("ReverbOn", false);
+            fx.reverbType = std::clamp(i("ReverbType", 3), 0, 5);
+            fx.reverbWet = std::clamp(f("ReverbWet", 0.28f), 0.0f, 1.0f);
+            fx.reverbBright = b("ReverbBright", true);
+            return fx;
+        };
+
+        std::array<nord::SectionFxParams, 3> parsed {
+            readSectionFx("org"),
+            readSectionFx("pno"),
+            readSectionFx("syn")
+        };
+        {
+            const juce::ScopedLock lock(sectionFxLock_);
+            sectionFxState_ = parsed;
+        }
+        hasPerSectionFx_.store(true, std::memory_order_release);
+    }
 
     const auto pnoIdA = readStr("pianoSf2IdA");
     const auto pnoIdB = readStr("pianoSf2IdB");
@@ -1171,6 +1326,12 @@ void NordStage4Processor::launchAsyncParseTask(const std::string& key, juce::Mem
 
 void NordStage4Processor::setSustainPedal(bool down) {
     pendingSustainEvent_.store(down ? 1 : 0, std::memory_order_release);
+}
+
+void NordStage4Processor::triggerPanic() {
+    keyboardState_.allNotesOff(0);
+    pendingSustainEvent_.store(-1, std::memory_order_release);
+    pendingPanicEvent_.store(true, std::memory_order_release);
 }
 
 void NordStage4Processor::getStateInformation(juce::MemoryBlock& destData) {

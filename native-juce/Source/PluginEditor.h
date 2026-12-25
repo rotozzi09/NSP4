@@ -12,7 +12,9 @@
 #include <unordered_map>
 #include <vector>
 
-class NordStage4Editor : public juce::AudioProcessorEditor, private juce::Timer {
+class NordStage4Editor : public juce::AudioProcessorEditor,
+                         private juce::Timer,
+                         private juce::ChangeListener {
 public:
     explicit NordStage4Editor(NordStage4Processor&);
     ~NordStage4Editor() override;
@@ -22,6 +24,13 @@ public:
 
 private:
     void timerCallback() override;
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
+    void attachStandaloneAudioListener();
+    void detachStandaloneAudioListener();
+    juce::var buildNativeAudioStateVar(const juce::String& errorMsg, bool rescanDevices);
+    void emitNativeAudioState(const juce::String& errorMsg = {}, bool rescanDevices = false);
+    void applyNativeAudioConfig(const juce::var& payload);
+
     juce::WebBrowserComponent::Options createWebBrowserOptions();
     std::optional<juce::WebBrowserComponent::Resource> getResource(const juce::String& url);
     static juce::String getMimeTypeForPath(const juce::String& path);
@@ -30,6 +39,8 @@ private:
     void scanAndEmitTimbres(std::vector<juce::File> targets, bool folderMode, const juce::String& category);
 
     NordStage4Processor& processorRef_;
+    juce::AudioDeviceManager* attachedDeviceManager_ = nullptr;
+    bool audioDevicesScanned_ = false;
 
     // Embedded React/Vite production UI archive (webui.zip in BinaryData)
     juce::CriticalSection zipLock_;

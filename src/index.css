@@ -2413,6 +2413,9 @@ body,
   display: flex;
   background: #0a0b0d;
   padding: 0 3px 6px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .key-white {

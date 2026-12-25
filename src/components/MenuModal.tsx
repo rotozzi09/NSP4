@@ -21,7 +21,12 @@ import {
   NativeAudioDeviceInfo,
   NativeMidiPortInfo,
 } from '../audio/nativeBridge';
-import { isJuceNativeRuntime, juceTimbreBridge } from '../audio/juceBridge';
+import {
+  isJuceNativeRuntime,
+  juceNativeAudio,
+  juceTimbreBridge,
+  NativeAudioStatePayload,
+} from '../audio/juceBridge';
 import { resolvePianoLayer } from '../utils/pianoLayers';
 import { resolveSynthLayer } from '../utils/synthLayers';
 import {
@@ -52,6 +57,7 @@ interface MenuModalProps {
   open: boolean;
   onClose: () => void;
   audioConfig: LiveAudioConfig;
+  nativeAudioState?: NativeAudioStatePayload | null;
   onChangeAudioConfig: (next: LiveAudioConfig) => void;
   midiConfig: LiveMidiConfig;
   onChangeMidiConfig: (next: LiveMidiConfig) => void;
@@ -102,6 +108,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   open,
   onClose,
   audioConfig,
+  nativeAudioState = null,
   onChangeAudioConfig,
   midiConfig,
   onChangeMidiConfig,
@@ -156,6 +163,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   }, [open, tab]);
 
   const refreshDevices = async () => {
+    if (isJuceNativeRuntime()) {
+      juceNativeAudio.requestState(true);
+    }
     const [devs, ports] = await Promise.all([
       fetchAudioDevices(audioConfig.backend),
       fetchMidiPorts(),
@@ -209,8 +219,18 @@ export const MenuModal: React.FC<MenuModalProps> = ({
 
   if (!open) return null;
 
-  const latencyMs = ((audioConfig.bufferSize / audioConfig.sampleRate) * 1000).toFixed(1);
   const juceActive = isJuceNativeRuntime();
+  const useJuceAudio = juceActive && nativeAudioState !== null;
+  const effectiveSampleRate = useJuceAudio
+    ? nativeAudioState.sampleRate
+    : audioConfig.sampleRate;
+  const effectiveBufferSize = useJuceAudio
+    ? nativeAudioState.bufferSize
+    : audioConfig.bufferSize;
+  const latencyMs =
+    effectiveSampleRate > 0
+      ? ((effectiveBufferSize / effectiveSampleRate) * 1000).toFixed(1)
+      : '0.0';
 
   const handleImportRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1145,53 +1165,113 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           {tab === 'audio' && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="flex flex-col gap-3 rounded border border-[#2d323d] bg-[#1b1e25] p-3.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-white">
-                    Driver & Interface de Áudio
-                  </span>
-                  <button
-                    type="button"
-                    onClick={refreshDevices}
-                    className="rounded border border-[#3a404c] bg-[#242832] px-2 py-0.5 text-[11px] text-[#cfd5df] hover:bg-[#2f3542]"
-                  >
-                    Atualizar Dispositivos
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-white">
+                      Driver & Interface de Áudio
+                    </span>
+                    {useJuceAudio && (
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                          nativeAudioState.isStandalone
+                            ? 'border-[#255c3c] bg-[#112a1c] text-[#7df5a8]'
+                            : 'border-[#3d4d66] bg-[#151e2c] text-[#9ac2ff]'
+                        }`}
+                      >
+                        {nativeAudioState.isStandalone ? 'JUCE Standalone' : 'Plugin DAW'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {useJuceAudio && nativeAudioState.isStandalone && (
+                      <button
+                        type="button"
+                        onClick={() => juceNativeAudio.openNativeDialog()}
+                        className="rounded border border-[#5f3b3e] bg-[#2a1719] px-2 py-0.5 text-[11px] font-semibold text-[#ffd1d5] hover:bg-[#3a1f22]"
+                      >
+                        Config. Nativa
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={refreshDevices}
+                      className="rounded border border-[#3a404c] bg-[#242832] px-2 py-0.5 text-[11px] text-[#cfd5df] hover:bg-[#2f3542]"
+                    >
+                      Atualizar Dispositivos
+                    </button>
+                  </div>
                 </div>
+
+                {useJuceAudio && nativeAudioState.error && (
+                  <div className="rounded border border-[#7c2d35] bg-[#2a1417] px-2.5 py-1.5 text-[11px] text-[#fda4af]">
+                    {nativeAudioState.error}
+                  </div>
+                )}
+
+                {useJuceAudio && !nativeAudioState.isStandalone && (
+                  <div className="rounded border border-[#344257] bg-[#141a24] px-2.5 py-1.5 text-[11px] text-[#9ac2ff]">
+                    Em modo plugin (VST3/AU), o driver, dispositivo, sample rate e buffer são controlados pela DAW host.
+                  </div>
+                )}
 
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="text-[#9ea6b2]">Backend Nativo (Desktop)</span>
                   <select
-                    value={audioConfig.backend}
-                    onChange={(e) =>
-                      onChangeAudioConfig({
-                        ...audioConfig,
-                        backend: e.target.value as AudioBackend,
-                      })
-                    }
-                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                    value={useJuceAudio ? nativeAudioState.deviceType : audioConfig.backend}
+                    disabled={useJuceAudio && !nativeAudioState.isStandalone}
+                    onChange={(e) => {
+                      if (useJuceAudio) {
+                        juceNativeAudio.setConfig({ deviceType: e.target.value });
+                      } else {
+                        onChangeAudioConfig({
+                          ...audioConfig,
+                          backend: e.target.value as AudioBackend,
+                        });
+                      }
+                    }}
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {BACKENDS.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.label}
-                      </option>
-                    ))}
+                    {useJuceAudio
+                      ? nativeAudioState.deviceTypes.map((dt) => (
+                          <option key={dt} value={dt}>
+                            {dt}
+                          </option>
+                        ))
+                      : BACKENDS.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label}
+                          </option>
+                        ))}
                   </select>
                 </label>
 
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="text-[#9ea6b2]">Dispositivo de Saída</span>
                   <select
-                    value={audioConfig.deviceId}
-                    onChange={(e) =>
-                      onChangeAudioConfig({ ...audioConfig, deviceId: e.target.value })
+                    value={
+                      useJuceAudio ? nativeAudioState.outputDeviceName : audioConfig.deviceId
                     }
-                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                    disabled={useJuceAudio && !nativeAudioState.isStandalone}
+                    onChange={(e) => {
+                      if (useJuceAudio) {
+                        juceNativeAudio.setConfig({ outputDeviceName: e.target.value });
+                      } else {
+                        onChangeAudioConfig({ ...audioConfig, deviceId: e.target.value });
+                      }
+                    }}
+                    className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {audioDevices.map((dev) => (
-                      <option key={dev.id} value={dev.id}>
-                        {dev.name} {dev.isDefault ? '(Padrão)' : ''}
-                      </option>
-                    ))}
+                    {useJuceAudio
+                      ? nativeAudioState.outputDevices.map((devName) => (
+                          <option key={devName} value={devName}>
+                            {devName}
+                          </option>
+                        ))
+                      : audioDevices.map((dev) => (
+                          <option key={dev.id} value={dev.id}>
+                            {dev.name} {dev.isDefault ? '(Padrão)' : ''}
+                          </option>
+                        ))}
                   </select>
                 </label>
 
@@ -1199,16 +1279,25 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   <label className="flex flex-col gap-1 text-xs">
                     <span className="text-[#9ea6b2]">Sample Rate</span>
                     <select
-                      value={audioConfig.sampleRate}
-                      onChange={(e) =>
-                        onChangeAudioConfig({
-                          ...audioConfig,
-                          sampleRate: Number(e.target.value) as LiveAudioConfig['sampleRate'],
-                        })
-                      }
-                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                      value={effectiveSampleRate}
+                      disabled={useJuceAudio && !nativeAudioState.isStandalone}
+                      onChange={(e) => {
+                        const sr = Number(e.target.value);
+                        if (useJuceAudio) {
+                          juceNativeAudio.setConfig({ sampleRate: sr });
+                        } else {
+                          onChangeAudioConfig({
+                            ...audioConfig,
+                            sampleRate: sr as LiveAudioConfig['sampleRate'],
+                          });
+                        }
+                      }}
+                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {SAMPLE_RATES.map((sr) => (
+                      {(useJuceAudio && nativeAudioState.sampleRates.length > 0
+                        ? nativeAudioState.sampleRates
+                        : SAMPLE_RATES
+                      ).map((sr) => (
                         <option key={sr} value={sr}>
                           {sr} Hz
                         </option>
@@ -1219,16 +1308,25 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                   <label className="flex flex-col gap-1 text-xs">
                     <span className="text-[#9ea6b2]">Buffer Size</span>
                     <select
-                      value={audioConfig.bufferSize}
-                      onChange={(e) =>
-                        onChangeAudioConfig({
-                          ...audioConfig,
-                          bufferSize: Number(e.target.value) as LiveAudioConfig['bufferSize'],
-                        })
-                      }
-                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white"
+                      value={effectiveBufferSize}
+                      disabled={useJuceAudio && !nativeAudioState.isStandalone}
+                      onChange={(e) => {
+                        const bs = Number(e.target.value);
+                        if (useJuceAudio) {
+                          juceNativeAudio.setConfig({ bufferSize: bs });
+                        } else {
+                          onChangeAudioConfig({
+                            ...audioConfig,
+                            bufferSize: bs as LiveAudioConfig['bufferSize'],
+                          });
+                        }
+                      }}
+                      className="rounded border border-[#383e4a] bg-[#121418] px-2.5 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {BUFFER_SIZES.map((bs) => (
+                      {(useJuceAudio && nativeAudioState.bufferSizes.length > 0
+                        ? nativeAudioState.bufferSizes
+                        : BUFFER_SIZES
+                      ).map((bs) => (
                         <option key={bs} value={bs}>
                           {bs} samples
                         </option>
@@ -1248,7 +1346,7 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[#9ea6b2]">Latência Estimada do Buffer:</span>
                       <span className="font-mono font-bold text-[#7df5a8]">
-                        {latencyMs} ms ({audioConfig.bufferSize} @ {audioConfig.sampleRate / 1000} kHz)
+                        {latencyMs} ms ({effectiveBufferSize} @ {effectiveSampleRate / 1000} kHz)
                       </span>
                     </div>
                   </div>
@@ -1290,7 +1388,9 @@ export const MenuModal: React.FC<MenuModalProps> = ({
                 </div>
 
                 <div className="rounded border border-[#2c3442] bg-[#13171e] p-2.5 text-[11px] text-[#98a6b9]">
-                  Motor nativo C++ / JUCE para macOS (CoreAudio + AU/VST3) e Windows (ASIO/WASAPI + VST3) com leitura direta de <code>.npno</code>, <code>.nsmp4</code>, <code>.nsmp3</code>, <code>.nsmp</code>, <code>.sf2</code>, <code>.sf3</code> e <code>.sfz</code> direto do disco.
+                  {useJuceAudio
+                    ? 'Sincronizado em tempo real com o AudioDeviceManager nativo do JUCE. Alterações feitas aqui ou no botão Configurações da janela são espelhadas automaticamente.'
+                    : 'Motor nativo C++ / JUCE para macOS (CoreAudio + AU/VST3) e Windows (ASIO/WASAPI + VST3) com leitura direta de .npno, .nsmp4, .nsmp3, .nsmp, .sf2, .sf3 e .sfz direto do disco.'}
                 </div>
               </div>
             </div>

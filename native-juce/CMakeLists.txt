@@ -65,6 +65,8 @@ juce_add_plugin(NordStage4Native
     PLUGIN_MANUFACTURER_CODE    "Ns4n"
     PLUGIN_CODE                 "Ns4a"
     FORMATS                     ${NORD_FORMATS}
+    ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon_big.png"
+    ICON_SMALL                  "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon_small.png"
     PRODUCT_NAME                "Nord Stage 4 Native"
 )
 
@@ -82,6 +84,7 @@ target_sources(NordStage4Native
         Source/PluginHostRack.cpp
         Source/PluginProcessor.h
         Source/PluginProcessor.cpp
+        Source/StandaloneAudioHooks.h
         Source/PluginEditor.h
         Source/PluginEditor.cpp
 )
@@ -124,3 +127,12 @@ target_link_libraries(NordStage4Native
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+if(TARGET NordStage4Native_Standalone)
+    target_sources(NordStage4Native_Standalone PRIVATE Source/StandaloneAudioBridge.cpp)
+    target_link_libraries(NordStage4Native_Standalone
+        PRIVATE
+            juce::juce_audio_devices
+            juce::juce_audio_utils
+    )
+endif()

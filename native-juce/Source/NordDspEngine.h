@@ -9,6 +9,45 @@
 
 namespace nord {
 
+struct SectionFxParams {
+    bool fxOn = true;
+
+    bool mod1On = false;
+    int mod1Type = 1; // 0=RM, 1=TREM, 2=A-PAN, 3=A-WAH, 4=WAH, 5=PUMP
+    float mod1Rate = 0.42f;
+    float mod1Amt = 0.35f;
+
+    bool mod2On = false;
+    int mod2Type = 0; // 0=CHOR, 1=FLANG, 2=PHAS, 3=VIBE, 4=ENS, 5=SPIN
+    float mod2Rate = 0.32f;
+    float mod2Amt = 0.40f;
+
+    bool ampOn = false;
+    int ampModel = 3; // 0=SMALL, 1=JC, 2=TWIN, 3=ROTARY, 4=LP, 5=HP
+    float ampDrive = 0.25f;
+    float ampBass = 0.5f;
+    float ampMid = 0.5f;
+    float ampTreble = 0.5f;
+    float ampMidFreq = 0.5f;
+
+    bool delayOn = false;
+    float delayMs = 340.0f;
+    float delayFb = 0.30f;
+    float delayWet = 0.22f;
+    bool delayPingPong = true;
+    int delayFilter = 0; // 0=off, 1=hp, 2=lp, 3=bp
+    bool delayAnalog = false;
+
+    bool compOn = false;
+    float compAmt = 0.28f;
+    bool compFast = false;
+
+    bool reverbOn = false;
+    int reverbType = 3; // 0=ROOM, 1=BOOTH, 2=SPRING, 3=STAGE, 4=HALL, 5=CATH
+    float reverbWet = 0.28f;
+    bool reverbBright = true;
+};
+
 struct LiveParamsSnapshot {
     float masterLevel = 0.85f;
     float bpm = 112.0f;
@@ -69,7 +108,7 @@ struct LiveParamsSnapshot {
     float unison = 0.45f;
     bool arpOn = false;
 
-    // Effects
+    // Legacy flat Effects (focused section / DAW automation / factory programs)
     bool mod1On = false;
     int mod1Type = 1; // 0=RM, 1=TREM, 2=A-PAN, 3=A-WAH, 4=WAH, 5=PUMP
     float mod1Rate = 0.42f;
@@ -104,6 +143,9 @@ struct LiveParamsSnapshot {
     int reverbType = 3; // 0=ROOM, 1=BOOTH, 2=SPRING, 3=STAGE, 4=HALL, 5=CATH
     float reverbWet = 0.28f;
     bool reverbBright = true;
+
+    // Independent per-section Layer FX chains: 0=Organ, 1=Piano, 2=Synth
+    std::array<SectionFxParams, 3> sectionFx {};
 };
 
 struct Voice {
@@ -145,6 +187,39 @@ struct EqBiquad {
     }
 };
 
+struct SectionFxChain {
+    // Mod 1 & Mod 2 phases & filter states
+    double mod1Phase = 0.0;
+    double pumpPhase = 0.0;
+    double mod2Phase = 0.0;
+    float wahEnv = 0.0f;
+    float wahZ1L = 0.0f, wahZ2L = 0.0f;
+    float wahZ1R = 0.0f, wahZ2R = 0.0f;
+    std::array<float, 4> phaserApL {};
+    std::array<float, 4> phaserApR {};
+
+    // Amp/EQ 3-band filters & Delay feedback filters
+    EqBiquad eqBassL, eqBassR, eqMidL, eqMidR, eqTrebleL, eqTrebleR;
+    float ampFiltZ1L = 0.0f, ampFiltZ2L = 0.0f;
+    float ampFiltZ1R = 0.0f, ampFiltZ2R = 0.0f;
+    float delayLpL = 0.0f, delayLpR = 0.0f;
+    float delayHpL = 0.0f, delayHpR = 0.0f;
+
+    // Stereo Delay Lines (max 2 seconds)
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayL { 192000 };
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayR { 192000 };
+
+    // Mod 2 Chorus DSP (also supports Flanger / Ensemble delay timing)
+    juce::dsp::Chorus<float> chorus;
+
+    // Compressor & Reverb
+    juce::dsp::Compressor<float> compressor;
+    juce::dsp::Reverb reverb;
+
+    // Per-section stereo scratch buffer
+    juce::AudioBuffer<float> buf;
+};
+
 class NordDspEngine {
 public:
     static constexpr int kMaxVoices = 24;
@@ -169,6 +244,11 @@ private:
     void noteOn(int midiNote, float velocity, const LiveParamsSnapshot& params);
     void noteOff(int midiNote);
     void updateArpeggiator(int numSamples, const LiveParamsSnapshot& params);
+    void processSectionFx(SectionFxChain& fx,
+                          juce::AudioBuffer<float>& secBuf,
+                          int numSamples,
+                          const SectionFxParams& p,
+                          float bpm);
 
     double sampleRate_ = 44100.0;
     std::array<Voice, kMaxVoices> voices_ {};
@@ -188,33 +268,8 @@ private:
     float rotaryCurrentHz_ = 6.2f;
     double organVibPhase_ = 0.0;
 
-    // Mod 1 & Mod 2 phases & filter states
-    double mod1Phase_ = 0.0;
-    double pumpPhase_ = 0.0;
-    double mod2Phase_ = 0.0;
-    float wahEnv_ = 0.0f;
-    float wahZ1L_ = 0.0f, wahZ2L_ = 0.0f;
-    float wahZ1R_ = 0.0f, wahZ2R_ = 0.0f;
-    std::array<float, 4> phaserApL_ {};
-    std::array<float, 4> phaserApR_ {};
-
-    // Amp/EQ 3-band filters & Delay feedback filters
-    EqBiquad eqBassL_, eqBassR_, eqMidL_, eqMidR_, eqTrebleL_, eqTrebleR_;
-    float ampFiltZ1L_ = 0.0f, ampFiltZ2L_ = 0.0f;
-    float ampFiltZ1R_ = 0.0f, ampFiltZ2R_ = 0.0f;
-    float delayLpL_ = 0.0f, delayLpR_ = 0.0f;
-    float delayHpL_ = 0.0f, delayHpR_ = 0.0f;
-
-    // Stereo Delay Lines (max 2 seconds)
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayL_ { 192000 };
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayR_ { 192000 };
-
-    // Mod 2 Chorus DSP (also supports Flanger delay timing)
-    juce::dsp::Chorus<float> chorus_;
-
-    // Compressor & Reverb
-    juce::dsp::Compressor<float> compressor_;
-    juce::dsp::Reverb reverb_;
+    // 3 independent Layer FX chains (0=Organ, 1=Piano, 2=Synth)
+    std::array<SectionFxChain, 3> fxChains_ {};
 
     // Arpeggiator state
     std::array<bool, 128> arpHeldNotes_ {};

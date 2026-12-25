@@ -83,7 +83,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
           </div>
           <PillBtn
             onClick={() => onChange({ enabled: !effects.enabled })}
-            title="Layer Effects Global On/Off"
+            title={`Layer Effects (${fxFocus.toUpperCase()}) On/Off`}
             midiTarget="fxEnabled"
           />
         </div>
@@ -721,11 +721,7 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                 </div>
               </div>
 
-              <div className="ns-row" style={{ justifyContent: 'flex-end', width: '100%', gap: '4px' }}>
-                <div className="ns-col" style={{ gap: '1px' }}>
-                  <span className="lbl lbl-xs">ON</span>
-                  <Led sm on={effects.delay.enabled} color="red" />
-                </div>
+              <div className="ns-row" style={{ justifyContent: 'flex-end', width: '100%' }}>
                 <div className="ns-col" style={{ gap: '2px' }}>
                   <PillBtn
                     variant="grey"
@@ -734,9 +730,10 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                       onChange({ delay: { ...effects.delay, enabled: !effects.delay.enabled } })
                     }
                     midiTarget="fxDelayOn"
+                    title="Delay On/Off"
                   />
                   <span className="lbl-pill-red">
-                    <Led sm />
+                    <Led sm on={effects.delay.enabled} color="red" />
                     GLOBAL▽
                   </span>
                 </div>
@@ -778,27 +775,20 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     FAST
                   </span>
                 </div>
-                <div className="ns-row" style={{ gap: '3px' }}>
-                  <div className="ns-col" style={{ gap: '1px' }}>
-                    <span className="lbl" style={{ fontSize: '6px' }}>
-                      ON
-                    </span>
+                <div className="ns-col" style={{ gap: '2px' }}>
+                  <PillBtn
+                    variant="grey"
+                    size="sm"
+                    onClick={() =>
+                      onChange({ comp: { ...effects.comp, enabled: !effects.comp.enabled } })
+                    }
+                    midiTarget="fxCompOn"
+                    title="Compressor On/Off"
+                  />
+                  <span className="lbl-pill-red">
                     <Led sm on={effects.comp.enabled} color="red" />
-                  </div>
-                  <div className="ns-col" style={{ gap: '2px' }}>
-                    <PillBtn
-                      variant="grey"
-                      size="sm"
-                      onClick={() =>
-                        onChange({ comp: { ...effects.comp, enabled: !effects.comp.enabled } })
-                      }
-                      midiTarget="fxCompOn"
-                    />
-                    <span className="lbl-pill-red">
-                      <Led sm />
-                      GLOBAL▽
-                    </span>
-                  </div>
+                    GLOBAL▽
+                  </span>
                 </div>
               </GroupBox>
 
@@ -880,27 +870,22 @@ export const BayEffects: React.FC<BayEffectsProps> = ({
                     }
                     midiTarget="reverbWet"
                   />
-                  <div className="ns-row" style={{ gap: '3px' }}>
-                    <div className="ns-col" style={{ gap: '1px' }}>
-                      <span className="lbl lbl-xs">ON</span>
+                  <div className="ns-col" style={{ gap: '2px' }}>
+                    <PillBtn
+                      variant="grey"
+                      size="sm"
+                      onClick={() =>
+                        onChange({
+                          reverb: { ...effects.reverb, enabled: !effects.reverb.enabled },
+                        })
+                      }
+                      midiTarget="fxReverbOn"
+                      title="Reverb On/Off"
+                    />
+                    <span className="lbl-pill-red">
                       <Led sm on={effects.reverb.enabled} color="red" />
-                    </div>
-                    <div className="ns-col" style={{ gap: '2px' }}>
-                      <PillBtn
-                        variant="grey"
-                        size="sm"
-                        onClick={() =>
-                          onChange({
-                            reverb: { ...effects.reverb, enabled: !effects.reverb.enabled },
-                          })
-                        }
-                        midiTarget="fxReverbOn"
-                      />
-                      <span className="lbl-pill-red">
-                        <Led sm />
-                        GLOBAL▽
-                      </span>
-                    </div>
+                      GLOBAL▽
+                    </span>
                   </div>
                 </div>
               </GroupBox>

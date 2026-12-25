@@ -101,6 +101,31 @@ export const juceVst3Host = {
   closeEditor: (slotIndex: number) => emitJuceEvent('vst3CloseEditor', { slotIndex }),
 };
 
+export interface NativeAudioStatePayload {
+  isStandalone: boolean;
+  deviceType: string;
+  deviceTypes: string[];
+  outputDeviceName: string;
+  inputDeviceName: string;
+  outputDevices: string[];
+  sampleRate: number;
+  sampleRates: number[];
+  bufferSize: number;
+  bufferSizes: number[];
+  error?: string;
+}
+
+export const juceNativeAudio = {
+  requestState: (rescan = true) => emitJuceEvent('audioRequestState', { rescan }),
+  setConfig: (patch: {
+    deviceType?: string;
+    outputDeviceName?: string;
+    sampleRate?: number;
+    bufferSize?: number;
+  }) => emitJuceEvent('audioSetConfig', patch),
+  openNativeDialog: () => emitJuceEvent('audioOpenNativeDialog'),
+};
+
 export const juceAudioBridge = {
   noteOn: (note: number, velocity = 0.85) =>
     emitJuceEvent('noteOn', { note, velocity }),

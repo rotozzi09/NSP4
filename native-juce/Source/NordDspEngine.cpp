@@ -116,25 +116,29 @@ void NordDspEngine::prepare(double sampleRate, int maxBlockSize) {
     spec.maximumBlockSize = static_cast<juce::uint32>(std::max(1, maxBlockSize));
     spec.numChannels = 2;
 
-    delayL_.prepare(spec);
-    delayR_.prepare(spec);
-    delayL_.setMaximumDelayInSamples(static_cast<int>(sampleRate_ * 2.0));
-    delayR_.setMaximumDelayInSamples(static_cast<int>(sampleRate_ * 2.0));
+    const int bufCapInt = std::max(256, maxBlockSize);
+    for (auto& fx : fxChains_) {
+        fx.delayL.prepare(spec);
+        fx.delayR.prepare(spec);
+        fx.delayL.setMaximumDelayInSamples(static_cast<int>(sampleRate_ * 2.0));
+        fx.delayR.setMaximumDelayInSamples(static_cast<int>(sampleRate_ * 2.0));
 
-    chorus_.prepare(spec);
-    chorus_.setCentreDelay(7.0f);
-    chorus_.setFeedback(0.22f);
-    chorus_.setMix(0.5f);
+        fx.chorus.prepare(spec);
+        fx.chorus.setCentreDelay(7.0f);
+        fx.chorus.setFeedback(0.22f);
+        fx.chorus.setMix(0.5f);
 
-    compressor_.prepare(spec);
-    compressor_.setThreshold(-14.0f);
-    compressor_.setRatio(3.5f);
-    compressor_.setAttack(10.0f);
-    compressor_.setRelease(140.0f);
+        fx.compressor.prepare(spec);
+        fx.compressor.setThreshold(-14.0f);
+        fx.compressor.setRatio(3.5f);
+        fx.compressor.setAttack(10.0f);
+        fx.compressor.setRelease(140.0f);
 
-    reverb_.prepare(spec);
+        fx.reverb.prepare(spec);
+        fx.buf.setSize(2, bufCapInt, false, true, true);
+    }
 
-    const size_t bufCap = static_cast<size_t>(std::max(256, maxBlockSize));
+    const size_t bufCap = static_cast<size_t>(bufCapInt);
     sf2OrganL_.assign(bufCap, 0.0f);
     sf2OrganR_.assign(bufCap, 0.0f);
     sf2PianoL_.assign(bufCap, 0.0f);
@@ -157,23 +161,27 @@ void NordDspEngine::reset() {
     arpCursor_ = 0;
     currentArpMidi_ = -1;
     organVibPhase_ = 0.0;
-    mod1Phase_ = 0.0;
-    pumpPhase_ = 0.0;
-    mod2Phase_ = 0.0;
-    wahEnv_ = 0.0f;
-    wahZ1L_ = wahZ2L_ = wahZ1R_ = wahZ2R_ = 0.0f;
-    phaserApL_.fill(0.0f);
-    phaserApR_.fill(0.0f);
-    eqBassL_.reset(); eqBassR_.reset();
-    eqMidL_.reset(); eqMidR_.reset();
-    eqTrebleL_.reset(); eqTrebleR_.reset();
-    ampFiltZ1L_ = ampFiltZ2L_ = ampFiltZ1R_ = ampFiltZ2R_ = 0.0f;
-    delayLpL_ = delayLpR_ = delayHpL_ = delayHpR_ = 0.0f;
-    delayL_.reset();
-    delayR_.reset();
-    chorus_.reset();
-    compressor_.reset();
-    reverb_.reset();
+
+    for (auto& fx : fxChains_) {
+        fx.mod1Phase = 0.0;
+        fx.pumpPhase = 0.0;
+        fx.mod2Phase = 0.0;
+        fx.wahEnv = 0.0f;
+        fx.wahZ1L = fx.wahZ2L = fx.wahZ1R = fx.wahZ2R = 0.0f;
+        fx.phaserApL.fill(0.0f);
+        fx.phaserApR.fill(0.0f);
+        fx.eqBassL.reset(); fx.eqBassR.reset();
+        fx.eqMidL.reset(); fx.eqMidR.reset();
+        fx.eqTrebleL.reset(); fx.eqTrebleR.reset();
+        fx.ampFiltZ1L = fx.ampFiltZ2L = fx.ampFiltZ1R = fx.ampFiltZ2R = 0.0f;
+        fx.delayLpL = fx.delayLpR = fx.delayHpL = fx.delayHpR = 0.0f;
+        fx.delayL.reset();
+        fx.delayR.reset();
+        fx.chorus.reset();
+        fx.compressor.reset();
+        fx.reverb.reset();
+        fx.buf.clear();
+    }
 }
 
 void NordDspEngine::setSf2Target(Sf2SectionKind section,
@@ -456,8 +464,18 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         params.attack,
         params.release);
 
-    float* outL = buffer.getWritePointer(0);
-    float* outR = numChannels > 1 ? buffer.getWritePointer(1) : outL;
+    if (numSamples > fxChains_[0].buf.getNumSamples()) {
+        for (auto& fx : fxChains_) {
+            fx.buf.setSize(2, numSamples, false, false, true);
+        }
+    }
+
+    float* orgBufL = fxChains_[0].buf.getWritePointer(0);
+    float* orgBufR = fxChains_[0].buf.getWritePointer(1);
+    float* pnoBufL = fxChains_[1].buf.getWritePointer(0);
+    float* pnoBufR = fxChains_[1].buf.getWritePointer(1);
+    float* synBufL = fxChains_[2].buf.getWritePointer(0);
+    float* synBufR = fxChains_[2].buf.getWritePointer(1);
 
     const float invSr = 1.0f / static_cast<float>(sampleRate_);
     const float synthAtkRate = invSr / std::max(0.002f, 0.003f + params.attack * 1.4f);
@@ -477,38 +495,11 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         : 0.0f;
     const bool organChorusMode = (params.organVibrato >= 4);
 
-    // Mod1 / Pump increments
-    const double mod1Inc = (0.4 + static_cast<double>(params.mod1Rate) * 9.0) / sampleRate_;
-    const double pumpBeatsPerSec = std::clamp(static_cast<double>(params.bpm), 40.0, 240.0) / 60.0;
-    const double pumpMult = params.mod1Rate >= 0.72f ? 2.0 : (params.mod1Rate <= 0.25f ? 0.5 : 1.0);
-    const double pumpInc = (pumpBeatsPerSec * pumpMult) / sampleRate_;
-
     // Precompute drawbar gains (0..8 -> linear)
     std::array<float, 9> dbGains {};
     for (int i = 0; i < 9; ++i) {
         dbGains[static_cast<size_t>(i)] = std::clamp(params.drawbars[static_cast<size_t>(i)], 0.0f, 8.0f) / 8.0f;
     }
-
-    // Precompute Amp / EQ 3-band coefficients (+-15 dB)
-    const float eqBassDb = (std::clamp(params.ampBass, 0.0f, 1.0f) - 0.5f) * 30.0f;
-    const float eqMidDb = (std::clamp(params.ampMid, 0.0f, 1.0f) - 0.5f) * 30.0f;
-    const float eqTrebleDb = (std::clamp(params.ampTreble, 0.0f, 1.0f) - 0.5f) * 30.0f;
-    const float midFreqHz = 200.0f * std::pow(40.0f, std::clamp(params.ampMidFreq, 0.0f, 1.0f));
-    const bool isAmpFilterMode = params.ampOn && (params.ampModel == 4 || params.ampModel == 5);
-    if (params.ampOn && !isAmpFilterMode) {
-        makeLowShelf(eqBassL_, sampleRate_, 110.0f, eqBassDb);
-        copyBiquadCoeffs(eqBassL_, eqBassR_);
-        makePeakingEq(eqMidL_, sampleRate_, midFreqHz, eqMidDb, 1.0f);
-        copyBiquadCoeffs(eqMidL_, eqMidR_);
-        makeHighShelf(eqTrebleL_, sampleRate_, 4000.0f, eqTrebleDb);
-        copyBiquadCoeffs(eqTrebleL_, eqTrebleR_);
-    }
-
-    // Delay samples (20..1500 ms)
-    const float delaySamples = std::clamp(params.delayMs * 0.001f * static_cast<float>(sampleRate_),
-                                          1.0f, static_cast<float>(sampleRate_ * 1.9));
-    const float delayFb = std::clamp(params.delayFb, 0.0f, 0.88f);
-    const float delayWet = params.delayOn ? std::clamp(params.delayWet, 0.0f, 0.9f) : 0.0f;
 
     for (int s = 0; s < numSamples; ++s) {
         float organSample = 0.0f;
@@ -706,153 +697,234 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
 
         const float fbPnoGain = needPianoFallback ? pianoFallbackLevel : 0.0f;
         const float fbSynGain = needSynthFallback ? synthFallbackLevel : 0.0f;
-        float pnoL = pianoSample * fbPnoGain + sf2PianoL_[static_cast<size_t>(s)];
-        float pnoR = pianoSample * fbPnoGain + sf2PianoR_[static_cast<size_t>(s)];
-        float synL = synthSampleL * fbSynGain + sf2SynthL_[static_cast<size_t>(s)];
-        float synR = synthSampleR * fbSynGain + sf2SynthR_[static_cast<size_t>(s)];
+        const float pnoL = pianoSample * fbPnoGain + sf2PianoL_[static_cast<size_t>(s)];
+        const float pnoR = pianoSample * fbPnoGain + sf2PianoR_[static_cast<size_t>(s)];
+        const float synL = synthSampleL * fbSynGain + sf2SynthL_[static_cast<size_t>(s)];
+        const float synR = synthSampleR * fbSynGain + sf2SynthR_[static_cast<size_t>(s)];
 
-        float mixL = orgL + pnoL + synL;
-        float mixR = orgR + pnoR + synR;
-
-        // Layer Effects: Mod 1 (0=RM, 1=TREM, 2=A-PAN, 3=A-WAH, 4=WAH, 5=PUMP)
-        mod1Phase_ += mod1Inc;
-        if (mod1Phase_ >= 1.0) mod1Phase_ -= 1.0;
-        pumpPhase_ += pumpInc;
-        if (pumpPhase_ >= 1.0) pumpPhase_ -= 1.0;
-
-        if (params.mod1On) {
-            const float lfo = static_cast<float>(std::sin(kTwoPi * mod1Phase_));
-            const float amt = std::clamp(params.mod1Amt, 0.0f, 1.0f);
-            if (params.mod1Type == 0) {
-                // Ring Mod
-                mixL = mixL * (1.0f - amt) + (mixL * lfo) * amt;
-                mixR = mixR * (1.0f - amt) + (mixR * lfo) * amt;
-            } else if (params.mod1Type == 2) {
-                // Auto-Pan
-                mixL *= (1.0f - amt * 0.45f * (1.0f - lfo));
-                mixR *= (1.0f - amt * 0.45f * (1.0f + lfo));
-            } else if (params.mod1Type == 3 || params.mod1Type == 4) {
-                // Auto-Wah (envelope) / Wah (LFO / Pedal sweep) via resonant SVF bandpass blend
-                const float monoLevel = 0.5f * (std::abs(mixL) + std::abs(mixR));
-                const float envCoeff = (monoLevel > wahEnv_) ? 0.015f : 0.0008f;
-                wahEnv_ += (monoLevel - wahEnv_) * envCoeff;
-                const float sweep = (params.mod1Type == 3)
-                    ? std::clamp(wahEnv_ * (2.2f + params.mod1Rate * 6.0f), 0.0f, 1.0f)
-                    : (0.5f + 0.5f * lfo);
-                const float wahHz = 260.0f + sweep * (400.0f + amt * 2600.0f);
-                const float wg = std::clamp(static_cast<float>(kTwoPi) * wahHz * invSr, 0.02f, 0.85f);
-                const float damp = 0.35f;
-
-                const float hpL = mixL - damp * wahZ1L_ - wahZ2L_;
-                wahZ1L_ = std::clamp(wahZ1L_ + wg * hpL, -4.0f, 4.0f);
-                wahZ2L_ = std::clamp(wahZ2L_ + wg * wahZ1L_, -4.0f, 4.0f);
-
-                const float hpR = mixR - damp * wahZ1R_ - wahZ2R_;
-                wahZ1R_ = std::clamp(wahZ1R_ + wg * hpR, -4.0f, 4.0f);
-                wahZ2R_ = std::clamp(wahZ2R_ + wg * wahZ1R_, -4.0f, 4.0f);
-
-                mixL = mixL * (1.0f - 0.7f * amt) + (wahZ1L_ * 0.85f + wahZ2L_ * 0.45f) * amt;
-                mixR = mixR * (1.0f - 0.7f * amt) + (wahZ1R_ * 0.85f + wahZ2R_ * 0.45f) * amt;
-            } else if (params.mod1Type == 5) {
-                // Sidechain Pump synchronized to BPM (sharp duck on downbeat, smooth release)
-                const float ph = static_cast<float>(pumpPhase_);
-                const float duckShape = (ph < 0.12f)
-                    ? (1.0f - ph / 0.12f)
-                    : std::max(0.0f, 1.0f - (ph - 0.12f) / 0.75f);
-                const float gainPump = 1.0f - amt * 0.85f * duckShape;
-                mixL *= gainPump;
-                mixR *= gainPump;
-            } else {
-                // Tremolo
-                const float gainMod = 1.0f - amt * 0.55f * (0.5f + 0.5f * lfo);
-                mixL *= gainMod;
-                mixR *= gainMod;
-            }
-        }
-
-        // Layer Effects: Amp Sim / 3-Band EQ / LP24-HP24 Filter
-        if (params.ampOn) {
-            if (isAmpFilterMode) {
-                const float fc = 80.0f * std::pow(200.0f, std::clamp(params.ampMidFreq, 0.0f, 1.0f));
-                const float fg = std::clamp(static_cast<float>(kTwoPi) * fc * invSr, 0.01f, 0.85f);
-                const float damp = std::clamp(1.1f - params.ampMid * 0.9f, 0.18f, 1.1f);
-                const float hpL = mixL - damp * ampFiltZ1L_ - ampFiltZ2L_;
-                ampFiltZ1L_ = std::clamp(ampFiltZ1L_ + fg * hpL, -4.0f, 4.0f);
-                ampFiltZ2L_ = std::clamp(ampFiltZ2L_ + fg * ampFiltZ1L_, -4.0f, 4.0f);
-
-                const float hpR = mixR - damp * ampFiltZ1R_ - ampFiltZ2R_;
-                ampFiltZ1R_ = std::clamp(ampFiltZ1R_ + fg * hpR, -4.0f, 4.0f);
-                ampFiltZ2R_ = std::clamp(ampFiltZ2R_ + fg * ampFiltZ1R_, -4.0f, 4.0f);
-
-                if (params.ampModel == 4) {
-                    mixL = ampFiltZ2L_;
-                    mixR = ampFiltZ2R_;
-                } else {
-                    mixL = hpL;
-                    mixR = hpR;
-                }
-            } else {
-                mixL = eqBassL_.process(mixL);
-                mixL = eqMidL_.process(mixL);
-                mixL = eqTrebleL_.process(mixL);
-                mixR = eqBassR_.process(mixR);
-                mixR = eqMidR_.process(mixR);
-                mixR = eqTrebleR_.process(mixR);
-
-                const float drv = 1.0f + params.ampDrive * 3.5f;
-                mixL = fastTanh(mixL * drv) / std::sqrt(drv);
-                mixR = fastTanh(mixR * drv) / std::sqrt(drv);
-            }
-        }
-
-        // Layer Effects: Stereo Delay / Ping-Pong / Analog / Feedback Filter
-        if (params.delayOn) {
-            float dReadL = delayL_.popSample(0, delaySamples);
-            float dReadR = delayR_.popSample(1, delaySamples);
-
-            if (params.delayAnalog || params.delayFilter == 2 || params.delayFilter == 3) {
-                const float lpCoeff = params.delayAnalog ? 0.38f : 0.45f;
-                delayLpL_ += (dReadL - delayLpL_) * lpCoeff;
-                delayLpR_ += (dReadR - delayLpR_) * lpCoeff;
-                dReadL = delayLpL_;
-                dReadR = delayLpR_;
-            }
-            if (params.delayFilter == 1 || params.delayFilter == 3) {
-                delayHpL_ += (dReadL - delayHpL_) * 0.08f;
-                delayHpR_ += (dReadR - delayHpR_) * 0.08f;
-                dReadL -= delayHpL_;
-                dReadR -= delayHpR_;
-            }
-
-            if (params.delayPingPong) {
-                delayL_.pushSample(0, mixL + dReadR * delayFb);
-                delayR_.pushSample(1, mixR * 0.35f + dReadL * delayFb);
-            } else {
-                delayL_.pushSample(0, mixL + dReadL * delayFb);
-                delayR_.pushSample(1, mixR + dReadR * delayFb);
-            }
-            mixL += dReadL * delayWet;
-            mixR += dReadR * delayWet;
-        }
-
-        outL[s] = mixL;
-        outR[s] = mixR;
+        orgBufL[s] = orgL;
+        orgBufR[s] = orgR;
+        pnoBufL[s] = pnoL;
+        pnoBufR[s] = pnoR;
+        synBufL[s] = synL;
+        synBufR[s] = synR;
     }
 
+    // Run 3 completely independent Layer FX chains (0=Organ, 1=Piano, 2=Synth)
+    for (size_t sec = 0; sec < 3; ++sec) {
+        processSectionFx(fxChains_[sec], fxChains_[sec].buf, numSamples, params.sectionFx[sec], params.bpm);
+    }
+
+    // Sum processed section buses into master output buffer with soft-clip limiter
+    const float masterGain = std::clamp(params.masterLevel, 0.0f, 1.0f);
+    float* outL = numChannels > 0 ? buffer.getWritePointer(0) : nullptr;
+    float* outR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+
+    if (outL != nullptr && outR != nullptr) {
+        for (int s = 0; s < numSamples; ++s) {
+            const float sumL = orgBufL[s] + pnoBufL[s] + synBufL[s];
+            const float sumR = orgBufR[s] + pnoBufR[s] + synBufR[s];
+            outL[s] = fastTanh(sumL * masterGain);
+            outR[s] = fastTanh(sumR * masterGain);
+        }
+    } else if (outL != nullptr) {
+        for (int s = 0; s < numSamples; ++s) {
+            const float sumMono = 0.5f * ((orgBufL[s] + pnoBufL[s] + synBufL[s]) +
+                                          (orgBufR[s] + pnoBufR[s] + synBufR[s]));
+            outL[s] = fastTanh(sumMono * masterGain);
+        }
+    }
+}
+
+void NordDspEngine::processSectionFx(SectionFxChain& fx,
+                                     juce::AudioBuffer<float>& secBuf,
+                                     int numSamples,
+                                     const SectionFxParams& p,
+                                     float bpm) {
+    if (!p.fxOn || numSamples <= 0)
+        return;
+
+    if (!p.mod1On && !p.ampOn && !p.delayOn && !p.mod2On && !p.compOn && !p.reverbOn)
+        return;
+
+    float* chL = secBuf.getWritePointer(0);
+    float* chR = secBuf.getWritePointer(1);
+    const float invSr = 1.0f / static_cast<float>(sampleRate_);
+
+    // Mod1 / Pump increments
+    const double mod1Inc = (0.4 + static_cast<double>(p.mod1Rate) * 9.0) / sampleRate_;
+    const double pumpBeatsPerSec = std::clamp(static_cast<double>(bpm), 40.0, 240.0) / 60.0;
+    const double pumpMult = p.mod1Rate >= 0.72f ? 2.0 : (p.mod1Rate <= 0.25f ? 0.5 : 1.0);
+    const double pumpInc = (pumpBeatsPerSec * pumpMult) / sampleRate_;
+
+    // Precompute Amp / EQ 3-band coefficients (+-15 dB)
+    const float eqBassDb = (std::clamp(p.ampBass, 0.0f, 1.0f) - 0.5f) * 30.0f;
+    const float eqMidDb = (std::clamp(p.ampMid, 0.0f, 1.0f) - 0.5f) * 30.0f;
+    const float eqTrebleDb = (std::clamp(p.ampTreble, 0.0f, 1.0f) - 0.5f) * 30.0f;
+    const float midFreqHz = 200.0f * std::pow(40.0f, std::clamp(p.ampMidFreq, 0.0f, 1.0f));
+    const bool isAmpFilterMode = p.ampOn && (p.ampModel == 4 || p.ampModel == 5);
+    if (p.ampOn && !isAmpFilterMode) {
+        makeLowShelf(fx.eqBassL, sampleRate_, 110.0f, eqBassDb);
+        copyBiquadCoeffs(fx.eqBassL, fx.eqBassR);
+        makePeakingEq(fx.eqMidL, sampleRate_, midFreqHz, eqMidDb, 1.0f);
+        copyBiquadCoeffs(fx.eqMidL, fx.eqMidR);
+        makeHighShelf(fx.eqTrebleL, sampleRate_, 4000.0f, eqTrebleDb);
+        copyBiquadCoeffs(fx.eqTrebleL, fx.eqTrebleR);
+    }
+
+    // Delay samples (20..1900 ms)
+    const float delaySamples = std::clamp(p.delayMs * 0.001f * static_cast<float>(sampleRate_),
+                                          1.0f, static_cast<float>(sampleRate_ * 1.9));
+    const float delayFb = std::clamp(p.delayFb, 0.0f, 0.88f);
+    const float delayWet = p.delayOn ? std::clamp(p.delayWet, 0.0f, 0.9f) : 0.0f;
+
+    if (p.mod1On || p.ampOn || p.delayOn) {
+        for (int s = 0; s < numSamples; ++s) {
+            float mixL = chL[s];
+            float mixR = chR[s];
+
+            // Mod 1 (0=RM, 1=TREM, 2=A-PAN, 3=A-WAH, 4=WAH, 5=PUMP)
+            fx.mod1Phase += mod1Inc;
+            if (fx.mod1Phase >= 1.0) fx.mod1Phase -= 1.0;
+            fx.pumpPhase += pumpInc;
+            if (fx.pumpPhase >= 1.0) fx.pumpPhase -= 1.0;
+
+            if (p.mod1On) {
+                const float lfo = static_cast<float>(std::sin(kTwoPi * fx.mod1Phase));
+                const float amt = std::clamp(p.mod1Amt, 0.0f, 1.0f);
+                if (p.mod1Type == 0) {
+                    // Ring Mod
+                    mixL = mixL * (1.0f - amt) + (mixL * lfo) * amt;
+                    mixR = mixR * (1.0f - amt) + (mixR * lfo) * amt;
+                } else if (p.mod1Type == 2) {
+                    // Auto-Pan
+                    mixL *= (1.0f - amt * 0.45f * (1.0f - lfo));
+                    mixR *= (1.0f - amt * 0.45f * (1.0f + lfo));
+                } else if (p.mod1Type == 3 || p.mod1Type == 4) {
+                    // Auto-Wah (envelope) / Wah (LFO sweep) via resonant SVF bandpass blend
+                    const float monoLevel = 0.5f * (std::abs(mixL) + std::abs(mixR));
+                    const float envCoeff = (monoLevel > fx.wahEnv) ? 0.015f : 0.0008f;
+                    fx.wahEnv += (monoLevel - fx.wahEnv) * envCoeff;
+                    const float sweep = (p.mod1Type == 3)
+                        ? std::clamp(fx.wahEnv * (2.2f + p.mod1Rate * 6.0f), 0.0f, 1.0f)
+                        : (0.5f + 0.5f * lfo);
+                    const float wahHz = 260.0f + sweep * (400.0f + amt * 2600.0f);
+                    const float wg = std::clamp(static_cast<float>(kTwoPi) * wahHz * invSr, 0.02f, 0.85f);
+                    const float damp = 0.35f;
+
+                    const float hpL = mixL - damp * fx.wahZ1L - fx.wahZ2L;
+                    fx.wahZ1L = std::clamp(fx.wahZ1L + wg * hpL, -4.0f, 4.0f);
+                    fx.wahZ2L = std::clamp(fx.wahZ2L + wg * fx.wahZ1L, -4.0f, 4.0f);
+
+                    const float hpR = mixR - damp * fx.wahZ1R - fx.wahZ2R;
+                    fx.wahZ1R = std::clamp(fx.wahZ1R + wg * hpR, -4.0f, 4.0f);
+                    fx.wahZ2R = std::clamp(fx.wahZ2R + wg * fx.wahZ1R, -4.0f, 4.0f);
+
+                    mixL = mixL * (1.0f - 0.7f * amt) + (fx.wahZ1L * 0.85f + fx.wahZ2L * 0.45f) * amt;
+                    mixR = mixR * (1.0f - 0.7f * amt) + (fx.wahZ1R * 0.85f + fx.wahZ2R * 0.45f) * amt;
+                } else if (p.mod1Type == 5) {
+                    // Sidechain Pump synchronized to BPM
+                    const float ph = static_cast<float>(fx.pumpPhase);
+                    const float duckShape = (ph < 0.12f)
+                        ? (1.0f - ph / 0.12f)
+                        : std::max(0.0f, 1.0f - (ph - 0.12f) / 0.75f);
+                    const float gainPump = 1.0f - amt * 0.85f * duckShape;
+                    mixL *= gainPump;
+                    mixR *= gainPump;
+                } else {
+                    // Tremolo
+                    const float gainMod = 1.0f - amt * 0.55f * (0.5f + 0.5f * lfo);
+                    mixL *= gainMod;
+                    mixR *= gainMod;
+                }
+            }
+
+            // Amp Sim / 3-Band EQ / LP24-HP24 Filter
+            if (p.ampOn) {
+                if (isAmpFilterMode) {
+                    const float fc = 80.0f * std::pow(200.0f, std::clamp(p.ampMidFreq, 0.0f, 1.0f));
+                    const float fg = std::clamp(static_cast<float>(kTwoPi) * fc * invSr, 0.01f, 0.85f);
+                    const float damp = std::clamp(1.1f - p.ampMid * 0.9f, 0.18f, 1.1f);
+                    const float hpL = mixL - damp * fx.ampFiltZ1L - fx.ampFiltZ2L;
+                    fx.ampFiltZ1L = std::clamp(fx.ampFiltZ1L + fg * hpL, -4.0f, 4.0f);
+                    fx.ampFiltZ2L = std::clamp(fx.ampFiltZ2L + fg * fx.ampFiltZ1L, -4.0f, 4.0f);
+
+                    const float hpR = mixR - damp * fx.ampFiltZ1R - fx.ampFiltZ2R;
+                    fx.ampFiltZ1R = std::clamp(fx.ampFiltZ1R + fg * hpR, -4.0f, 4.0f);
+                    fx.ampFiltZ2R = std::clamp(fx.ampFiltZ2R + fg * fx.ampFiltZ1R, -4.0f, 4.0f);
+
+                    if (p.ampModel == 4) {
+                        mixL = fx.ampFiltZ2L;
+                        mixR = fx.ampFiltZ2R;
+                    } else {
+                        mixL = hpL;
+                        mixR = hpR;
+                    }
+                } else {
+                    mixL = fx.eqBassL.process(mixL);
+                    mixL = fx.eqMidL.process(mixL);
+                    mixL = fx.eqTrebleL.process(mixL);
+                    mixR = fx.eqBassR.process(mixR);
+                    mixR = fx.eqMidR.process(mixR);
+                    mixR = fx.eqTrebleR.process(mixR);
+
+                    const float drv = 1.0f + p.ampDrive * 3.5f;
+                    mixL = fastTanh(mixL * drv) / std::sqrt(drv);
+                    mixR = fastTanh(mixR * drv) / std::sqrt(drv);
+                }
+            }
+
+            // Stereo Delay / Ping-Pong / Analog / Feedback Filter
+            if (p.delayOn) {
+                float dReadL = fx.delayL.popSample(0, delaySamples);
+                float dReadR = fx.delayR.popSample(1, delaySamples);
+
+                if (p.delayAnalog || p.delayFilter == 2 || p.delayFilter == 3) {
+                    const float lpCoeff = p.delayAnalog ? 0.38f : 0.45f;
+                    fx.delayLpL += (dReadL - fx.delayLpL) * lpCoeff;
+                    fx.delayLpR += (dReadR - fx.delayLpR) * lpCoeff;
+                    dReadL = fx.delayLpL;
+                    dReadR = fx.delayLpR;
+                }
+                if (p.delayFilter == 1 || p.delayFilter == 3) {
+                    fx.delayHpL += (dReadL - fx.delayHpL) * 0.08f;
+                    fx.delayHpR += (dReadR - fx.delayHpR) * 0.08f;
+                    dReadL -= fx.delayHpL;
+                    dReadR -= fx.delayHpR;
+                }
+
+                if (p.delayPingPong) {
+                    fx.delayL.pushSample(0, mixL + dReadR * delayFb);
+                    fx.delayR.pushSample(1, mixR * 0.35f + dReadL * delayFb);
+                } else {
+                    fx.delayL.pushSample(0, mixL + dReadL * delayFb);
+                    fx.delayR.pushSample(1, mixR + dReadR * delayFb);
+                }
+                mixL += dReadL * delayWet;
+                mixR += dReadR * delayWet;
+            }
+
+            chL[s] = mixL;
+            chR[s] = mixR;
+        }
+    }
+
+    auto subBlock = juce::dsp::AudioBlock<float>(secBuf).getSubBlock(0, static_cast<size_t>(numSamples));
+
     // Block DSP: Mod 2 (0=CHOR, 1=FLANG, 2=PHAS, 3=VIBE, 4=ENS, 5=SPIN)
-    if (params.mod2On) {
-        const float rate = 0.25f + params.mod2Rate * 3.8f;
-        const float amt = std::clamp(params.mod2Amt, 0.0f, 1.0f);
-        if (params.mod2Type == 2 || params.mod2Type == 3 || params.mod2Type == 5) {
+    if (p.mod2On) {
+        const float rate = 0.25f + p.mod2Rate * 3.8f;
+        const float amt = std::clamp(p.mod2Amt, 0.0f, 1.0f);
+        if (p.mod2Type == 2 || p.mod2Type == 3 || p.mod2Type == 5) {
             // 4-stage Allpass Phaser (PHAS=2) / Vibe-Spin 2-stage sweep (3/5)
             const double phInc = static_cast<double>(rate) / sampleRate_;
-            const float wetMix = (params.mod2Type == 2) ? (0.35f + amt * 0.45f) : (0.5f + amt * 0.45f);
-            const float feedback = (params.mod2Type == 2) ? (0.35f * amt) : 0.1f;
+            const float wetMix = (p.mod2Type == 2) ? (0.35f + amt * 0.45f) : (0.5f + amt * 0.45f);
+            const float feedback = (p.mod2Type == 2) ? (0.35f * amt) : 0.1f;
             for (int s = 0; s < numSamples; ++s) {
-                mod2Phase_ += phInc;
-                if (mod2Phase_ >= 1.0) mod2Phase_ -= 1.0;
-                const float lfoL = 0.5f + 0.5f * static_cast<float>(std::sin(kTwoPi * mod2Phase_));
-                const float lfoR = 0.5f + 0.5f * static_cast<float>(std::cos(kTwoPi * mod2Phase_));
+                fx.mod2Phase += phInc;
+                if (fx.mod2Phase >= 1.0) fx.mod2Phase -= 1.0;
+                const float lfoL = 0.5f + 0.5f * static_cast<float>(std::sin(kTwoPi * fx.mod2Phase));
+                const float lfoR = 0.5f + 0.5f * static_cast<float>(std::cos(kTwoPi * fx.mod2Phase));
                 const float minHz = 240.0f;
                 const float maxHz = 2600.0f;
                 const float fcL = minHz + lfoL * (maxHz - minHz);
@@ -862,87 +934,75 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 const float cL = (1.0f - kL) / (1.0f + kL);
                 const float cR = (1.0f - kR) / (1.0f + kR);
 
-                const int stages = (params.mod2Type == 2) ? 4 : 2;
-                float xL = outL[s] + phaserApL_[static_cast<size_t>(stages - 1)] * feedback;
-                float xR = outR[s] + phaserApR_[static_cast<size_t>(stages - 1)] * feedback;
+                const int stages = (p.mod2Type == 2) ? 4 : 2;
+                float xL = chL[s] + fx.phaserApL[static_cast<size_t>(stages - 1)] * feedback;
+                float xR = chR[s] + fx.phaserApR[static_cast<size_t>(stages - 1)] * feedback;
                 for (int st = 0; st < stages; ++st) {
-                    const float yL = -cL * xL + phaserApL_[static_cast<size_t>(st)];
-                    phaserApL_[static_cast<size_t>(st)] = xL + cL * yL;
+                    const float yL = -cL * xL + fx.phaserApL[static_cast<size_t>(st)];
+                    fx.phaserApL[static_cast<size_t>(st)] = xL + cL * yL;
                     xL = yL;
-                    const float yR = -cR * xR + phaserApR_[static_cast<size_t>(st)];
-                    phaserApR_[static_cast<size_t>(st)] = xR + cR * yR;
+                    const float yR = -cR * xR + fx.phaserApR[static_cast<size_t>(st)];
+                    fx.phaserApR[static_cast<size_t>(st)] = xR + cR * yR;
                     xR = yR;
                 }
-                if (params.mod2Type == 2) {
-                    outL[s] = outL[s] * (1.0f - wetMix * 0.5f) + xL * (wetMix * 0.5f);
-                    outR[s] = outR[s] * (1.0f - wetMix * 0.5f) + xR * (wetMix * 0.5f);
+                if (p.mod2Type == 2) {
+                    chL[s] = chL[s] * (1.0f - wetMix * 0.5f) + xL * (wetMix * 0.5f);
+                    chR[s] = chR[s] * (1.0f - wetMix * 0.5f) + xR * (wetMix * 0.5f);
                 } else {
-                    outL[s] = outL[s] * (1.0f - amt * 0.35f) + xL * amt;
-                    outR[s] = outR[s] * (1.0f - amt * 0.35f) + xR * amt;
+                    chL[s] = chL[s] * (1.0f - amt * 0.35f) + xL * amt;
+                    chR[s] = chR[s] * (1.0f - amt * 0.35f) + xR * amt;
                 }
             }
         } else {
             // Chorus (0), Flanger (1), Ensemble (4)
-            if (params.mod2Type == 1) {
-                chorus_.setCentreDelay(1.8f);
-                chorus_.setFeedback(0.45f + amt * 0.35f);
-                chorus_.setRate(rate * 0.7f);
-                chorus_.setDepth(0.25f + amt * 0.65f);
-                chorus_.setMix(0.35f + amt * 0.35f);
-            } else if (params.mod2Type == 4) {
-                chorus_.setCentreDelay(11.0f);
-                chorus_.setFeedback(0.30f);
-                chorus_.setRate(rate * 1.15f);
-                chorus_.setDepth(0.30f + amt * 0.65f);
-                chorus_.setMix(0.38f + amt * 0.42f);
+            if (p.mod2Type == 1) {
+                fx.chorus.setCentreDelay(1.8f);
+                fx.chorus.setFeedback(0.45f + amt * 0.35f);
+                fx.chorus.setRate(rate * 0.7f);
+                fx.chorus.setDepth(0.25f + amt * 0.65f);
+                fx.chorus.setMix(0.35f + amt * 0.35f);
+            } else if (p.mod2Type == 4) {
+                fx.chorus.setCentreDelay(11.0f);
+                fx.chorus.setFeedback(0.30f);
+                fx.chorus.setRate(rate * 1.15f);
+                fx.chorus.setDepth(0.30f + amt * 0.65f);
+                fx.chorus.setMix(0.38f + amt * 0.42f);
             } else {
-                chorus_.setCentreDelay(7.0f);
-                chorus_.setFeedback(0.22f);
-                chorus_.setRate(rate);
-                chorus_.setDepth(0.15f + amt * 0.65f);
-                chorus_.setMix(0.25f + amt * 0.45f);
+                fx.chorus.setCentreDelay(7.0f);
+                fx.chorus.setFeedback(0.22f);
+                fx.chorus.setRate(rate);
+                fx.chorus.setDepth(0.15f + amt * 0.65f);
+                fx.chorus.setMix(0.25f + amt * 0.45f);
             }
-            juce::dsp::AudioBlock<float> block(buffer);
-            juce::dsp::ProcessContextReplacing<float> ctx(block);
-            chorus_.process(ctx);
+            juce::dsp::ProcessContextReplacing<float> ctx(subBlock);
+            fx.chorus.process(ctx);
         }
     }
 
     // Block DSP: Compressor
-    if (params.compOn) {
-        compressor_.setAttack(params.compFast ? 2.5f : 16.0f);
-        compressor_.setThreshold(-6.0f - params.compAmt * 22.0f);
-        compressor_.setRatio(2.0f + params.compAmt * 5.0f);
-        juce::dsp::AudioBlock<float> block(buffer);
-        juce::dsp::ProcessContextReplacing<float> ctx(block);
-        compressor_.process(ctx);
+    if (p.compOn) {
+        fx.compressor.setAttack(p.compFast ? 2.5f : 16.0f);
+        fx.compressor.setThreshold(-6.0f - p.compAmt * 22.0f);
+        fx.compressor.setRatio(2.0f + p.compAmt * 5.0f);
+        juce::dsp::ProcessContextReplacing<float> ctx(subBlock);
+        fx.compressor.process(ctx);
     }
 
     // Block DSP: Reverb (0=ROOM, 1=BOOTH, 2=SPRING, 3=STAGE, 4=HALL, 5=CATH)
-    if (params.reverbOn) {
+    if (p.reverbOn) {
         static constexpr std::array<float, 6> kRevRoomSize { 0.44f, 0.28f, 0.54f, 0.68f, 0.84f, 0.95f };
         static constexpr std::array<float, 6> kRevDamping  { 0.52f, 0.62f, 0.24f, 0.42f, 0.34f, 0.22f };
-        const size_t rIdx = static_cast<size_t>(std::clamp(params.reverbType, 0, 5));
+        const size_t rIdx = static_cast<size_t>(std::clamp(p.reverbType, 0, 5));
         juce::dsp::Reverb::Parameters rParams;
         rParams.roomSize = kRevRoomSize[rIdx];
-        rParams.damping = std::clamp(kRevDamping[rIdx] * (params.reverbBright ? 0.68f : 1.25f), 0.08f, 0.92f);
-        rParams.wetLevel = params.reverbWet * 0.68f;
+        rParams.damping = std::clamp(kRevDamping[rIdx] * (p.reverbBright ? 0.68f : 1.25f), 0.08f, 0.92f);
+        rParams.wetLevel = p.reverbWet * 0.68f;
         rParams.dryLevel = 1.0f;
-        rParams.width = (params.reverbType == 1) ? 0.65f : 0.96f;
-        reverb_.setParameters(rParams);
+        rParams.width = (p.reverbType == 1) ? 0.65f : 0.96f;
+        fx.reverb.setParameters(rParams);
 
-        juce::dsp::AudioBlock<float> block(buffer);
-        juce::dsp::ProcessContextReplacing<float> ctx(block);
-        reverb_.process(ctx);
-    }
-
-    // Master output limiter & level
-    const float masterGain = std::clamp(params.masterLevel, 0.0f, 1.0f);
-    for (int ch = 0; ch < numChannels; ++ch) {
-        float* ptr = buffer.getWritePointer(ch);
-        for (int s = 0; s < numSamples; ++s) {
-            ptr[s] = fastTanh(ptr[s] * masterGain);
-        }
+        juce::dsp::ProcessContextReplacing<float> ctx(subBlock);
+        fx.reverb.process(ctx);
     }
 }
 

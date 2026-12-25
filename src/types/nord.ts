@@ -161,6 +161,9 @@ export interface EffectsState {
   };
 }
 
+export type FxSectionId = 'organ' | 'piano' | 'synth';
+export type EffectsBySection = Record<FxSectionId, EffectsState>;
+
 export interface MasterState {
   masterLevel: number; // 0..1
   bpm: number;
@@ -183,6 +186,7 @@ export interface NordProgram {
   piano: PianoState;
   synth: SynthState;
   effects: EffectsState;
+  effectsBySection?: EffectsBySection;
 }
 
 export type AudioBackend = 'CoreAudio' | 'ASIO' | 'WASAPI' | 'Sistema';

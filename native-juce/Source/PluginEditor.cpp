@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include "StandaloneAudioHooks.h"
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -218,6 +219,8 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
         }
     });
 
+    attachStandaloneAudioListener();
+
     webBrowser_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot() + "index.html");
 
     setResizable(true, true);
@@ -229,6 +232,7 @@ NordStage4Editor::NordStage4Editor(NordStage4Processor& p)
 NordStage4Editor::~NordStage4Editor() {
     aliveFlag_->store(false);
     stopTimer();
+    detachStandaloneAudioListener();
     timbreChooser_.reset();
     for (auto& t : scanThreads_) {
         if (t.joinable()) t.join();
@@ -242,8 +246,202 @@ NordStage4Editor::~NordStage4Editor() {
     zipStream_.reset();
 }
 
+void NordStage4Editor::attachStandaloneAudioListener() {
+    if (attachedDeviceManager_ != nullptr)
+        return;
+    const auto& hooks = nord::getStandaloneAudioHooks();
+    if (hooks.isAvailable != nullptr && hooks.isAvailable() && hooks.getDeviceManager != nullptr) {
+        if (auto* dm = hooks.getDeviceManager()) {
+            dm->addChangeListener(this);
+            attachedDeviceManager_ = dm;
+        }
+    }
+}
+
+void NordStage4Editor::detachStandaloneAudioListener() {
+    if (attachedDeviceManager_ != nullptr) {
+        attachedDeviceManager_->removeChangeListener(this);
+        attachedDeviceManager_ = nullptr;
+    }
+}
+
+void NordStage4Editor::changeListenerCallback(juce::ChangeBroadcaster* source) {
+    if (source == attachedDeviceManager_) {
+        auto alive = aliveFlag_;
+        juce::MessageManager::callAsync([this, alive]() {
+            if (!alive->load()) return;
+            emitNativeAudioState({}, false);
+        });
+    }
+}
+
+juce::var NordStage4Editor::buildNativeAudioStateVar(const juce::String& errorMsg, bool rescanDevices) {
+    auto* root = new juce::DynamicObject();
+    if (attachedDeviceManager_ == nullptr)
+        attachStandaloneAudioListener();
+
+    if (attachedDeviceManager_ != nullptr) {
+        auto* dm = attachedDeviceManager_;
+        root->setProperty("isStandalone", true);
+
+        const auto currentType = dm->getCurrentAudioDeviceType();
+        root->setProperty("deviceType", currentType);
+
+        juce::Array<juce::var> deviceTypesArr;
+        for (auto* t : dm->getAvailableDeviceTypes()) {
+            if (t != nullptr)
+                deviceTypesArr.add(t->getTypeName());
+        }
+        root->setProperty("deviceTypes", deviceTypesArr);
+
+        const auto setup = dm->getAudioDeviceSetup();
+        root->setProperty("outputDeviceName", setup.outputDeviceName);
+        root->setProperty("inputDeviceName", setup.inputDeviceName);
+
+        juce::Array<juce::var> outDevicesArr;
+        if (auto* typeObj = dm->getCurrentDeviceTypeObject()) {
+            if (rescanDevices || !audioDevicesScanned_) {
+                typeObj->scanForDevices();
+                audioDevicesScanned_ = true;
+            }
+            const auto outNames = typeObj->getDeviceNames(false);
+            for (const auto& name : outNames)
+                outDevicesArr.add(name);
+        }
+        if (outDevicesArr.isEmpty() && setup.outputDeviceName.isNotEmpty())
+            outDevicesArr.add(setup.outputDeviceName);
+        root->setProperty("outputDevices", outDevicesArr);
+
+        double curSr = setup.sampleRate;
+        int curBuf = setup.bufferSize;
+        juce::Array<juce::var> ratesArr;
+        juce::Array<juce::var> buffersArr;
+
+        if (auto* dev = dm->getCurrentAudioDevice()) {
+            if (dev->getCurrentSampleRate() > 0.0)
+                curSr = dev->getCurrentSampleRate();
+            if (dev->getCurrentBufferSizeSamples() > 0)
+                curBuf = dev->getCurrentBufferSizeSamples();
+            for (const double r : dev->getAvailableSampleRates()) {
+                if (r > 0.0)
+                    ratesArr.add(static_cast<int>(std::lround(r)));
+            }
+            for (const int b : dev->getAvailableBufferSizes()) {
+                if (b > 0)
+                    buffersArr.add(b);
+            }
+        }
+
+        if (curSr <= 0.0) curSr = processorRef_.getSampleRate() > 0.0 ? processorRef_.getSampleRate() : 48000.0;
+        if (curBuf <= 0) curBuf = processorRef_.getBlockSize() > 0 ? processorRef_.getBlockSize() : 256;
+        if (ratesArr.isEmpty()) ratesArr.add(static_cast<int>(std::lround(curSr)));
+        if (buffersArr.isEmpty()) buffersArr.add(curBuf);
+
+        root->setProperty("sampleRate", static_cast<int>(std::lround(curSr)));
+        root->setProperty("sampleRates", ratesArr);
+        root->setProperty("bufferSize", curBuf);
+        root->setProperty("bufferSizes", buffersArr);
+    } else {
+        const double dawSr = processorRef_.getSampleRate() > 0.0 ? processorRef_.getSampleRate() : 48000.0;
+        const int dawBuf = processorRef_.getBlockSize() > 0 ? processorRef_.getBlockSize() : 256;
+        const int dawSrInt = static_cast<int>(std::lround(dawSr));
+
+        root->setProperty("isStandalone", false);
+        root->setProperty("deviceType", "DAW");
+        juce::Array<juce::var> typesArr;
+        typesArr.add("DAW");
+        root->setProperty("deviceTypes", typesArr);
+        root->setProperty("outputDeviceName", "Controlado pela DAW");
+        root->setProperty("inputDeviceName", "");
+        juce::Array<juce::var> devsArr;
+        devsArr.add("Controlado pela DAW");
+        root->setProperty("outputDevices", devsArr);
+        root->setProperty("sampleRate", dawSrInt);
+        juce::Array<juce::var> ratesArr;
+        ratesArr.add(dawSrInt);
+        root->setProperty("sampleRates", ratesArr);
+        root->setProperty("bufferSize", dawBuf);
+        juce::Array<juce::var> bufsArr;
+        bufsArr.add(dawBuf);
+        root->setProperty("bufferSizes", bufsArr);
+    }
+
+    if (errorMsg.isNotEmpty())
+        root->setProperty("error", errorMsg);
+
+    return juce::var(root);
+}
+
+void NordStage4Editor::emitNativeAudioState(const juce::String& errorMsg, bool rescanDevices) {
+    if (!webBrowser_)
+        return;
+    webBrowser_->emitEventIfBrowserIsVisible("nativeAudioState", buildNativeAudioStateVar(errorMsg, rescanDevices));
+}
+
+void NordStage4Editor::applyNativeAudioConfig(const juce::var& payload) {
+    if (attachedDeviceManager_ == nullptr)
+        attachStandaloneAudioListener();
+
+    if (attachedDeviceManager_ == nullptr) {
+        emitNativeAudioState({}, false);
+        return;
+    }
+
+    auto* dm = attachedDeviceManager_;
+    juce::String err;
+    bool typeChanged = false;
+
+    if (payload.hasProperty("deviceType")) {
+        const auto nextType = payload.getProperty("deviceType", "").toString();
+        if (nextType.isNotEmpty() && nextType != dm->getCurrentAudioDeviceType()) {
+            dm->setCurrentAudioDeviceType(nextType, true);
+            audioDevicesScanned_ = false;
+            typeChanged = true;
+        }
+    }
+
+    const bool hasDeviceFields =
+        payload.hasProperty("outputDeviceName") ||
+        payload.hasProperty("sampleRate") ||
+        payload.hasProperty("bufferSize");
+
+    if (!typeChanged && hasDeviceFields) {
+        auto setup = dm->getAudioDeviceSetup();
+        if (payload.hasProperty("outputDeviceName")) {
+            const auto nextOut = payload.getProperty("outputDeviceName", "").toString();
+            if (nextOut.isNotEmpty())
+                setup.outputDeviceName = nextOut;
+        }
+        if (payload.hasProperty("sampleRate")) {
+            const double nextSr = static_cast<double>(payload.getProperty("sampleRate", setup.sampleRate));
+            if (nextSr > 0.0)
+                setup.sampleRate = nextSr;
+        }
+        if (payload.hasProperty("bufferSize")) {
+            const int nextBuf = static_cast<int>(payload.getProperty("bufferSize", setup.bufferSize));
+            if (nextBuf > 0)
+                setup.bufferSize = nextBuf;
+        }
+        err = dm->setAudioDeviceSetup(setup, true);
+    }
+
+    if (err.isEmpty()) {
+        const auto& hooks = nord::getStandaloneAudioHooks();
+        if (hooks.saveSettings != nullptr)
+            hooks.saveSettings();
+    }
+
+    emitNativeAudioState(err, typeChanged);
+}
+
 void NordStage4Editor::timerCallback() {
     if (!webBrowser_) return;
+    if (attachedDeviceManager_ == nullptr) {
+        attachStandaloneAudioListener();
+        if (attachedDeviceManager_ != nullptr) {
+            emitNativeAudioState({}, false);
+        }
+    }
     int ch = 0;
     int cc = 0;
     int value = 0;
@@ -349,7 +547,7 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
                 processorRef_.getKeyboardState().noteOff(1, note, 0.0f);
         })
         .withEventListener("panic", [this](const juce::var&) {
-            processorRef_.getKeyboardState().allNotesOff(0);
+            processorRef_.triggerPanic();
         })
         .withEventListener("sustain", [this](const juce::var& payload) {
             const bool down = static_cast<bool>(payload.getProperty("down", false));
@@ -436,6 +634,18 @@ juce::WebBrowserComponent::Options NordStage4Editor::createWebBrowserOptions() {
         .withEventListener("vst3CloseEditor", [this](const juce::var& payload) {
             const int slotIndex = static_cast<int>(payload.getProperty("slotIndex", -1));
             processorRef_.getPluginHostRack().closeSlotEditor(slotIndex);
+        })
+        .withEventListener("audioRequestState", [this](const juce::var& payload) {
+            const bool rescan = static_cast<bool>(payload.getProperty("rescan", true));
+            emitNativeAudioState({}, rescan);
+        })
+        .withEventListener("audioSetConfig", [this](const juce::var& payload) {
+            applyNativeAudioConfig(payload);
+        })
+        .withEventListener("audioOpenNativeDialog", [this](const juce::var&) {
+            const auto& hooks = nord::getStandaloneAudioHooks();
+            if (hooks.showNativeSettingsDialog != nullptr)
+                hooks.showNativeSettingsDialog();
         });
 
    #if JUCE_WINDOWS

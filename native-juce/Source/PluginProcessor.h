@@ -51,6 +51,7 @@ public:
     void loadFactoryProgram(int index);
     void applyStateFromVar(const juce::var& payload);
     void setSustainPedal(bool down);
+    void triggerPanic();
 
     // SoundFont / Nord Bank chunked upload, cancellation, direct disk loading & registry
     using Sf2StatusCallback = std::function<void(const juce::var&)>;
@@ -80,6 +81,7 @@ private:
     nord::NordDspEngine dspEngine_;
     nord::PluginHostRack pluginHostRack_;
     std::atomic<int> pendingSustainEvent_ { -1 };
+    std::atomic<bool> pendingPanicEvent_ { false };
     int currentProgramIndex_ = 0;
 
     // Layer enables/levels/sample assignments synced directly from WebView
@@ -105,6 +107,12 @@ private:
     std::atomic<bool> synthSamplesA_ { false };
     std::atomic<bool> synthSamplesB_ { false };
     std::atomic<bool> synthSamplesC_ { false };
+
+    // Independent per-section Layer FX state synced from WebView (0=Organ, 1=Piano, 2=Synth)
+    std::atomic<bool> hasPerSectionFx_ { false };
+    mutable juce::CriticalSection sectionFxLock_;
+    std::array<nord::SectionFxParams, 3> sectionFxState_ {};
+    mutable std::array<nord::SectionFxParams, 3> audioSectionFxCache_ {};
 
     // SF2/NPNO/NSMP storage + async parser state (message thread + worker)
     struct Sf2WorkerTask {
