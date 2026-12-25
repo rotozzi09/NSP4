@@ -69,7 +69,8 @@ class DrumPadsEngine {
   public syncState(state: DrumPadsModuleState): void {
     this.stateSnapshot = state;
     if (this.masterGain && this.ctx) {
-      const target = state.on ? Math.max(0, Math.min(1, state.masterLevel / 100)) : 0;
+      const norm = state.on ? Math.max(0, Math.min(1, state.masterLevel / 100)) : 0;
+      const target = norm * norm * 0.85;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
     }
 
@@ -192,11 +193,13 @@ class DrumPadsEngine {
     if (!ctx || !this.masterGain) return;
 
     const now = ctx.currentTime;
-    const masterGainVal = Math.max(0, Math.min(1, masterLevel / 100));
+    const masterNorm = Math.max(0, Math.min(1, masterLevel / 100));
+    const masterGainVal = masterNorm * masterNorm * 0.85;
     this.masterGain.gain.setValueAtTime(masterGainVal, now);
 
+    const padNorm = Math.max(0, Math.min(1, pad.level / 100));
     const padGain = ctx.createGain();
-    padGain.gain.value = Math.max(0, Math.min(1.2, (pad.level / 100) * 0.95));
+    padGain.gain.value = padNorm * padNorm * 0.85;
 
     const panner = ctx.createStereoPanner();
     panner.pan.value = Math.max(-1, Math.min(1, pad.pan / 50));

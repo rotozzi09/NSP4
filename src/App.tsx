@@ -160,11 +160,21 @@ const SPLIT_LED_POSITIONS = [
 
 const ORGAN_MODEL_IDX: Record<string, number> = {
   B3: 0,
-  B3Bass: 0,
   Vox: 1,
   Farfisa: 2,
   Pipe1: 3,
   Pipe2: 4,
+  B3Bass: 5,
+};
+
+const ORGAN_VIBRATO_IDX: Record<string, number> = {
+  off: 0,
+  V1: 1,
+  V2: 2,
+  V3: 3,
+  C1: 4,
+  C2: 5,
+  C3: 6,
 };
 
 const PERC_IDX: Record<string, number> = {
@@ -295,9 +305,9 @@ function buildNativeParamsPayload(
       ? sf2ByName.get(synthCCfg.presetName)
       : undefined;
 
-  const organLevel = Math.min(
-    1,
-    (organ.layerA ? organ.levelA : 0) + (organ.layerB ? organ.levelB : 0)
+  const organLevel = Math.max(
+    organ.layerA ? organ.levelA : 0,
+    organ.layerB ? organ.levelB : 0
   );
   const pianoLevel = Math.min(
     1,
@@ -317,7 +327,10 @@ function buildNativeParamsPayload(
     organOn: organ.enabled && (organ.layerA || organ.layerB),
     organLevel,
     organModel: ORGAN_MODEL_IDX[organ.model] ?? 0,
+    organVibrato: ORGAN_VIBRATO_IDX[organ.vibrato] ?? 0,
     percussion: PERC_IDX[organ.percussion] ?? 0,
+    percSoft: organ.percSoft,
+    percFast: organ.percFast,
     rotaryOn: organ.rotaryOn,
     rotarySpeed: ROTARY_SPEED_IDX[organ.rotarySpeed] ?? 1,
     rotaryDrive: organ.rotaryDrive,
@@ -1414,7 +1427,11 @@ export default function App() {
   const handleSolo = useCallback((sec: 'organ' | 'piano' | 'synth') => {
     organTouchedByUserRef.current = true;
     setSoloBackup(null);
-    setOrgan((o) => ({ ...o, enabled: sec === 'organ' }));
+    setOrgan((o) => ({
+      ...o,
+      enabled: sec === 'organ',
+      ...(sec === 'organ' && !o.layerA && !o.layerB ? { layerA: true } : {}),
+    }));
     setPiano((p) => ({ ...p, enabled: sec === 'piano' }));
     setSynth((s) => ({ ...s, enabled: sec === 'synth' }));
   }, []);
@@ -1432,7 +1449,11 @@ export default function App() {
         piano: piano.enabled,
         synth: synth.enabled,
       });
-      setOrgan((o) => ({ ...o, enabled: fxFocus === 'organ' }));
+      setOrgan((o) => ({
+        ...o,
+        enabled: fxFocus === 'organ',
+        ...(fxFocus === 'organ' && !o.layerA && !o.layerB ? { layerA: true } : {}),
+      }));
       setPiano((p) => ({ ...p, enabled: fxFocus === 'piano' }));
       setSynth((s) => ({ ...s, enabled: fxFocus === 'synth' }));
     }
@@ -1455,6 +1476,7 @@ export default function App() {
       setOrgan((o) => ({
         ...o,
         enabled: true,
+        layerA: !o.layerA && !o.layerB ? true : o.layerA,
         model: 'B3',
         drawbars: [8, 8, 8, 0, 0, 0, 0, 0, 0],
         percussion: 'off',
@@ -1600,7 +1622,13 @@ export default function App() {
             ORGAN_PRESETS[
               ((idx < 0 ? 0 : idx) + dir + ORGAN_PRESETS.length) % ORGAN_PRESETS.length
             ];
-          return { ...curr, ...next, presetName: undefined, enabled: true };
+          return {
+            ...curr,
+            ...next,
+            presetName: undefined,
+            enabled: true,
+            layerA: !curr.layerA && !curr.layerB ? true : curr.layerA,
+          };
         });
         return;
       }
@@ -1769,7 +1797,11 @@ export default function App() {
         setOrgan((o) => ({ ...o, rotarySpeed: boolVal ? 'stop' : 'slow' }));
       } else if (target === 'organEnabled') {
         organTouchedByUserRef.current = true;
-        setOrgan((o) => ({ ...o, enabled: boolVal }));
+        setOrgan((o) => ({
+          ...o,
+          enabled: boolVal,
+          ...(boolVal && !o.layerA && !o.layerB ? { layerA: true } : {}),
+        }));
       } else if (target === 'organLayerA') setOrgan((o) => ({ ...o, layerA: boolVal }));
       else if (target === 'organLayerB') setOrgan((o) => ({ ...o, layerB: boolVal }));
       else if (target === 'organLevelA') setOrgan((o) => ({ ...o, levelA: norm }));
@@ -2743,7 +2775,13 @@ export default function App() {
                       zoneShift={zoneShifts.org}
                       onChange={(patch) => {
                         organTouchedByUserRef.current = true;
-                        setOrgan((o) => ({ ...o, ...patch }));
+                        setOrgan((o) => {
+                          const next = { ...o, ...patch };
+                          if (patch.enabled === true && !next.layerA && !next.layerB) {
+                            next.layerA = true;
+                          }
+                          return next;
+                        });
                       }}
                       onZoneShift={(dir) =>
                         setZoneShifts((z) => ({
@@ -3002,7 +3040,11 @@ export default function App() {
         onToggleSectionEnabled={(sec, enabled) => {
           if (sec === 'organ') {
             organTouchedByUserRef.current = true;
-            setOrgan((o) => ({ ...o, enabled }));
+            setOrgan((o) => ({
+              ...o,
+              enabled,
+              ...(enabled && !o.layerA && !o.layerB ? { layerA: true } : {}),
+            }));
           } else if (sec === 'piano') {
             setPiano((p) => patchPianoState(p, { enabled }));
           } else {

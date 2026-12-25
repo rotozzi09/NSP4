@@ -362,9 +362,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout NordStage4Processor::createP
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID("organLevel", 1), "Organ Level", 0.0f, 1.0f, 0.86f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID("organModel", 1), "Organ Model", 0, 4, 0));
+        juce::ParameterID("organModel", 1), "Organ Model", 0, 5, 0));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("organVibrato", 1), "Organ Vibrato", 0, 6, 0));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID("percussion", 1), "Organ Percussion", 0, 2, 2));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("percSoft", 1), "Organ Percussion Soft", false));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID("percFast", 1), "Organ Percussion Fast", true));
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("rotaryOn", 1), "Rotary On", false));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -497,7 +503,10 @@ nord::LiveParamsSnapshot NordStage4Processor::readParamsSnapshot() const {
     s.organHasSample = organHasSample_.load();
     s.organLevel = getF("organLevel");
     s.organModel = getI("organModel");
+    s.organVibrato = getI("organVibrato");
     s.percussion = getI("percussion");
+    s.percSoft = getB("percSoft");
+    s.percFast = getB("percFast");
     s.rotaryOn = getB("rotaryOn");
     s.rotarySpeed = getI("rotarySpeed");
     s.rotaryDrive = getF("rotaryDrive");

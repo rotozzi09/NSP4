@@ -81,7 +81,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.86,
       levelB: 0.62,
@@ -108,7 +108,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.9,
       levelB: 0.7,
@@ -135,7 +135,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.84,
       levelB: 0.4,
@@ -162,7 +162,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.82,
       levelB: 0.5,
@@ -189,7 +189,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.82,
       levelB: 0.4,
@@ -216,7 +216,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.84,
       levelB: 0.4,
@@ -243,7 +243,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.8,
       levelB: 0.4,
@@ -270,7 +270,7 @@ export const FACTORY_PROGRAMS: NordProgram[] = [
     synthLabel: '',
     organ: {
       enabled: false,
-      layerA: false,
+      layerA: true,
       layerB: false,
       levelA: 0.8,
       levelB: 0.4,

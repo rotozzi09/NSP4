@@ -671,14 +671,14 @@ export class NordAudioEngine {
     this.synthLfo.start();
 
     this.masterCompressor = ctx.createDynamicsCompressor();
-    this.masterCompressor.threshold.value = -8;
-    this.masterCompressor.knee.value = 12;
-    this.masterCompressor.ratio.value = 3;
+    this.masterCompressor.threshold.value = -4;
+    this.masterCompressor.knee.value = 10;
+    this.masterCompressor.ratio.value = 2.5;
     this.masterCompressor.attack.value = 0.015;
     this.masterCompressor.release.value = 0.25;
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.82;
+    this.masterGain.gain.value = 0.60;
 
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 1024;
@@ -751,6 +751,11 @@ export class NordAudioEngine {
     return this.masterState?.modWheel ?? 0;
   }
 
+  private taperGain(val: number): number {
+    const c = Math.max(0, Math.min(1, val));
+    return c <= 0.0005 ? 0 : c * c;
+  }
+
   private buildOrganPeriodicWave(organ: OrganState): PeriodicWave | null {
     if (!this.ctx) return null;
     const size = 32;
@@ -758,27 +763,29 @@ export class NordAudioEngine {
     const imag = new Float32Array(size);
 
     const modelWeight = (idx: number): number => {
-      if (organ.model === 'B3Bass') return idx < 3 ? 1.35 : 0.45;
+      if (organ.model === 'B3Bass') return idx < 3 ? 1.25 : 0.45;
       if (organ.model === 'Vox') return idx % 2 === 0 ? 1.1 : 0.75;
-      if (organ.model === 'Farfisa') return idx > 3 ? 1.25 : 0.9;
-      if (organ.model === 'Pipe1' || organ.model === 'Pipe2') return idx < 4 ? 1.15 : 0.85;
+      if (organ.model === 'Farfisa') return idx > 3 ? 1.2 : 0.85;
+      if (organ.model === 'Pipe1' || organ.model === 'Pipe2') return idx < 4 ? 1.12 : 0.82;
       return 1.0;
     };
 
     organ.drawbars.forEach((val, idx) => {
       const harmonicIndex = DRAWBAR_HARMONICS[idx];
       if (harmonicIndex < size) {
-        const norm = (val / 8) * modelWeight(idx);
-        imag[harmonicIndex] += norm * 0.28;
+        const clamped = Math.max(0, Math.min(8, val)) / 8;
+        const shaped = clamped <= 0.001 ? 0 : Math.pow(clamped, 1.45);
+        imag[harmonicIndex] += shaped * modelWeight(idx) * 0.14;
       }
     });
 
     if (organ.model === 'Farfisa' || organ.model === 'Vox') {
-      imag[5] += 0.04;
-      imag[7] += 0.03;
+      const activeBars = organ.drawbars.some((v) => v > 0.1) ? 1 : 0;
+      imag[5] += 0.03 * activeBars;
+      imag[7] += 0.02 * activeBars;
     }
 
-    return this.ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+    return this.ctx.createPeriodicWave(real, imag, { disableNormalization: true });
   }
 
   public syncOrgan(organ: OrganState) {
@@ -787,8 +794,8 @@ export class NordAudioEngine {
     const now = this.ctx.currentTime;
 
     const active = organ.enabled && (organ.layerA || organ.layerB);
-    const level = organ.layerA ? organ.levelA : organ.levelB;
-    this.organBus.gain.setTargetAtTime(active ? level * 0.85 : 0, now, 0.02);
+    const level = Math.max(organ.layerA ? organ.levelA : 0, organ.layerB ? organ.levelB : 0);
+    this.organBus.gain.setTargetAtTime(active ? this.taperGain(level) * 0.76 : 0, now, 0.02);
 
     this.currentOrganWave = this.buildOrganPeriodicWave(organ);
     if (this.currentOrganWave) {
@@ -838,7 +845,7 @@ export class NordAudioEngine {
     const now = this.ctx.currentTime;
     const active = piano.enabled && (piano.layerA || piano.layerB);
     const level = Math.max(piano.layerA ? piano.levelA : 0, piano.layerB ? piano.levelB : 0);
-    this.pianoBus.gain.setTargetAtTime(active ? level * 0.95 : 0, now, 0.02);
+    this.pianoBus.gain.setTargetAtTime(active ? this.taperGain(level) * 0.78 : 0, now, 0.02);
 
     if (this.pianoCompressor && this.pianoCompMakeup) {
       const comp = piano.dynComp ?? 0;
@@ -879,21 +886,21 @@ export class NordAudioEngine {
     if (!this.ctx || !this.synthBus) return;
     const now = this.ctx.currentTime;
     const anyLayerOn = synth.layerA || synth.layerB || synth.layerC;
-    this.synthBus.gain.setTargetAtTime(synth.enabled && anyLayerOn ? 0.85 : 0, now, 0.02);
+    this.synthBus.gain.setTargetAtTime(synth.enabled && anyLayerOn ? 0.74 : 0, now, 0.02);
 
     if (this.synthLayerGains) {
       this.synthLayerGains.A.gain.setTargetAtTime(
-        synth.enabled && synth.layerA ? synth.levelA : 0,
+        synth.enabled && synth.layerA ? this.taperGain(synth.levelA) : 0,
         now,
         0.02
       );
       this.synthLayerGains.B.gain.setTargetAtTime(
-        synth.enabled && synth.layerB ? synth.levelB : 0,
+        synth.enabled && synth.layerB ? this.taperGain(synth.levelB) : 0,
         now,
         0.02
       );
       this.synthLayerGains.C.gain.setTargetAtTime(
-        synth.enabled && synth.layerC ? synth.levelC : 0,
+        synth.enabled && synth.layerC ? this.taperGain(synth.levelC) : 0,
         now,
         0.02
       );
@@ -1432,7 +1439,11 @@ export class NordAudioEngine {
     this.masterState = master;
 
     if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(master.masterLevel * 0.9, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(
+        this.taperGain(master.masterLevel) * 0.86,
+        this.ctx.currentTime,
+        0.02
+      );
     }
 
     if (!prevSustain && master.sustain && this.pianoState?.enabled && (this.pianoState.pedNoise ?? true)) {
@@ -1627,7 +1638,7 @@ export class NordAudioEngine {
           velocity,
           this.organBus!,
           bendRatio,
-          0.42,
+          0.32,
           0.004
         );
         if (sf2Handles) {
@@ -1669,7 +1680,7 @@ export class NordAudioEngine {
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(0.32 * Math.max(0.55, velocity), now + 0.006);
+    env.gain.linearRampToValueAtTime(0.28 * Math.max(0.55, velocity), now + 0.006);
 
     osc.connect(env);
     env.connect(this.organBus!);
@@ -1682,7 +1693,7 @@ export class NordAudioEngine {
       percOsc.frequency.setValueAtTime(baseFreq * percMult, now);
 
       const percGain = ctx.createGain();
-      const percLevel = this.organState.percSoft ? 0.11 : 0.2;
+      const percLevel = this.organState.percSoft ? 0.075 : 0.135;
       const percDecay = this.organState.percFast ? 0.14 : 0.36;
       percGain.gain.setValueAtTime(percLevel, now);
       percGain.gain.exponentialRampToValueAtTime(0.0001, now + percDecay);
@@ -1832,7 +1843,7 @@ export class NordAudioEngine {
 
     const maxPianoBusLvl = Math.max(0.01, Math.max(p.layerA ? p.levelA : 0, p.layerB ? p.levelB : 0));
     const layerLvl = layerId === 'B' ? p.levelB : p.levelA;
-    const layerGainScale = Math.max(0, Math.min(1, layerLvl / maxPianoBusLvl));
+    const layerGainScale = Math.max(0, Math.min(1, this.taperGain(layerLvl) / Math.max(0.0001, this.taperGain(maxPianoBusLvl))));
 
     const voiceOut = ctx.createGain();
     voiceOut.gain.setValueAtTime(0.0001, now);
@@ -1881,7 +1892,7 @@ export class NordAudioEngine {
         vel,
         toneFilter,
         bendRatio,
-        0.65
+        0.44
       );
       if (sf2Handles) {
         return {
@@ -1952,7 +1963,7 @@ export class NordAudioEngine {
       oscs.push(carrier, mod, body);
 
       const sustainTime = isWurly ? 2.4 : 4.2;
-      voiceOut.gain.linearRampToValueAtTime(0.45 * vel * layerGainScale, now + 0.004);
+      voiceOut.gain.linearRampToValueAtTime(0.32 * vel * layerGainScale, now + 0.004);
       voiceOut.gain.exponentialRampToValueAtTime(0.001, now + sustainTime);
     } else if (pCat === 'Clav') {
       const osc1 = ctx.createOscillator();
@@ -1976,7 +1987,7 @@ export class NordAudioEngine {
       osc2.start(now);
       oscs.push(osc1, osc2);
 
-      voiceOut.gain.linearRampToValueAtTime(0.42 * vel * layerGainScale, now + 0.003);
+      voiceOut.gain.linearRampToValueAtTime(0.30 * vel * layerGainScale, now + 0.003);
       voiceOut.gain.exponentialRampToValueAtTime(0.001, now + 1.35);
     } else {
       const partials = [1, 2, 3, 4];
@@ -2012,7 +2023,7 @@ export class NordAudioEngine {
       hammer.start(now);
       hammer.stop(now + 0.04);
 
-      voiceOut.gain.linearRampToValueAtTime(0.5 * vel * layerGainScale, now + 0.004);
+      voiceOut.gain.linearRampToValueAtTime(0.34 * vel * layerGainScale, now + 0.004);
       voiceOut.gain.exponentialRampToValueAtTime(0.0008, now + decayTime);
     }
 
@@ -2161,10 +2172,10 @@ export class NordAudioEngine {
 
     const amp = ctx.createGain();
     const atkSec = 0.005 + s.attack * 1.1;
-    const peakAmp = 0.34 * velocity;
+    const peakAmp = 0.24 * velocity;
     amp.gain.setValueAtTime(0.0001, now);
     amp.gain.linearRampToValueAtTime(peakAmp, now + atkSec);
-    amp.gain.exponentialRampToValueAtTime(Math.max(0.04, peakAmp * 0.72), now + atkSec + decaySec);
+    amp.gain.exponentialRampToValueAtTime(Math.max(0.03, peakAmp * 0.72), now + atkSec + decaySec);
 
     filter.connect(filter2);
     filter2.connect(amp);
@@ -2197,7 +2208,7 @@ export class NordAudioEngine {
             velocity,
             filter,
             bendRatio,
-            0.9,
+            0.55,
             s.attack * 0.9,
             {
               vibGain: voiceVibGain,
@@ -2210,7 +2221,7 @@ export class NordAudioEngine {
       if (spawnedSf2) {
         sf2Handles = spawnedSf2;
         amp.gain.cancelScheduledValues(now);
-        amp.gain.setValueAtTime(0.85, now);
+        amp.gain.setValueAtTime(0.75, now);
       } else {
         // Sample-style warm layered fallback when using factory preset names without SF2 bytes
         const layers: Array<{ type: OscillatorType; mult: number; gain: number }> = [

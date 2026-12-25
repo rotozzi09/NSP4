@@ -824,7 +824,7 @@ void Sf2VoicePool::render(float* organOutL,
         const double step = v.stepBase * invHostSr * static_cast<double>(pitchBendRatio);
         const uint32_t maxIdx = z.end - 1;
         const uint32_t loopLen = (z.loopEnd > z.loopStart) ? (z.loopEnd - z.loopStart) : 0;
-        const float gainScale = v.velocityGain * layerGain * 0.65f;
+        const float gainScale = v.velocityGain * layerGain * 0.40f;
 
         for (int s = 0; s < numSamples; ++s) {
             if (v.envStage == 1) {

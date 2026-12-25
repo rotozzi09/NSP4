@@ -25,6 +25,12 @@ inline float applyPianoTouchCurve(float velocity, int touch) noexcept {
     return v;                                  // Medium
 }
 
+// Perceptual audio fader taper (quadratic): makes low fader steps (1..3) gentle and calibrated
+inline float taperLevel(float x) noexcept {
+    const float c = std::clamp(x, 0.0f, 1.0f);
+    return (c <= 0.0005f) ? 0.0f : (c * c);
+}
+
 inline void makeLowShelf(EqBiquad& bq, double sampleRate, float freqHz, float gainDb) noexcept {
     if (std::abs(gainDb) < 0.05f) {
         bq.b0 = 1.0f; bq.b1 = 0.0f; bq.b2 = 0.0f; bq.a1 = 0.0f; bq.a2 = 0.0f;
@@ -404,9 +410,12 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
     const bool needPianoFallback = params.pianoOn &&
                                    ((params.pianoLayerA && !pianoExpectA && !pianoSf2A) ||
                                     (params.pianoLayerB && !pianoExpectB && !pianoSf2B));
+    const float pianoGainA = taperLevel(params.pianoLevelA);
+    const float pianoGainB = taperLevel(params.pianoLevelB);
     const float pianoFallbackLevel = params.pianoOn
-        ? ((params.pianoLayerA && !pianoExpectA && !pianoSf2A ? params.pianoLevelA : 0.0f) +
-           (params.pianoLayerB && !pianoExpectB && !pianoSf2B ? params.pianoLevelB : 0.0f))
+        ? std::max(
+              (params.pianoLayerA && !pianoExpectA && !pianoSf2A ? pianoGainA : 0.0f),
+              (params.pianoLayerB && !pianoExpectB && !pianoSf2B ? pianoGainB : 0.0f))
         : 0.0f;
 
     const bool synthSf2A = params.synthOn && params.synthLayerA && params.synthSamplesA && audioSf2Targets_[2].bankPtr != nullptr;
@@ -419,10 +428,14 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                                    ((params.synthLayerA && !synthExpectA && !synthSf2A) ||
                                     (params.synthLayerB && !synthExpectB && !synthSf2B) ||
                                     (params.synthLayerC && !synthExpectC && !synthSf2C));
+    const float synthGainA = taperLevel(params.synthLevelA);
+    const float synthGainB = taperLevel(params.synthLevelB);
+    const float synthGainC = taperLevel(params.synthLevelC);
     const float synthFallbackLevel = params.synthOn
-        ? ((params.synthLayerA && !synthExpectA && !synthSf2A ? params.synthLevelA : 0.0f) +
-           (params.synthLayerB && !synthExpectB && !synthSf2B ? params.synthLevelB : 0.0f) +
-           (params.synthLayerC && !synthExpectC && !synthSf2C ? params.synthLevelC : 0.0f))
+        ? std::min(1.0f,
+              (params.synthLayerA && !synthExpectA && !synthSf2A ? synthGainA : 0.0f) +
+              (params.synthLayerB && !synthExpectB && !synthSf2B ? synthGainB : 0.0f) +
+              (params.synthLayerC && !synthExpectC && !synthSf2C ? synthGainC : 0.0f))
         : 0.0f;
 
     if (static_cast<size_t>(numSamples) > sf2PianoL_.size()) {
@@ -442,6 +455,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         std::fill_n(sf2SynthR_.data(), numSamples, 0.0f);
     }
 
+    const float organGain = taperLevel(params.organLevel);
+
     sf2Pool_.render(
         sf2OrganL_.data(),
         sf2OrganR_.data(),
@@ -452,14 +467,14 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         numSamples,
         sampleRate_,
         pitchBendRatio_,
-        organSf2Active ? params.organLevel : 0.0f,
-        params.pianoOn && params.pianoLayerA ? params.pianoLevelA : 0.0f,
-        params.pianoOn && params.pianoLayerB ? params.pianoLevelB : 0.0f,
+        organSf2Active ? organGain : 0.0f,
+        params.pianoOn && params.pianoLayerA ? pianoGainA : 0.0f,
+        params.pianoOn && params.pianoLayerB ? pianoGainB : 0.0f,
         params.pianoBright,
         params.pianoSoftRelease,
-        params.synthOn && params.synthLayerA ? params.synthLevelA : 0.0f,
-        params.synthOn && params.synthLayerB ? params.synthLevelB : 0.0f,
-        params.synthOn && params.synthLayerC ? params.synthLevelC : 0.0f,
+        params.synthOn && params.synthLayerA ? synthGainA : 0.0f,
+        params.synthOn && params.synthLayerB ? synthGainB : 0.0f,
+        params.synthOn && params.synthLayerC ? synthGainC : 0.0f,
         params.synthFilterOn ? params.cutoff : 1.0f,
         params.attack,
         params.release);
@@ -485,7 +500,7 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
     const float pianoDecayRate = invSr / 1.85f;
     const float pianoRelRate = invSr / (params.pianoCat == 2 ? 0.14f : (params.pianoSoftRelease ? 0.55f : 0.28f));
     const float percDecayRate = invSr / (params.percFast ? 0.11f : 0.30f);
-    const float percGainScale = params.percSoft ? 0.13f : 0.24f;
+    const float percGainScale = params.percSoft ? 0.08f : 0.14f;
 
     // Rotary speaker speed inertia & organ scanner vibrato rate (~6.8 Hz B3 scanner)
     const float targetRotHz = (params.rotarySpeed == 2) ? 6.6f : (params.rotarySpeed == 1 ? 0.85f : 0.0f);
@@ -495,10 +510,11 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         : 0.0f;
     const bool organChorusMode = (params.organVibrato >= 4);
 
-    // Precompute drawbar gains (0..8 -> linear)
+    // Precompute drawbar gains with perceptual taper (0..8)
     std::array<float, 9> dbGains {};
     for (int i = 0; i < 9; ++i) {
-        dbGains[static_cast<size_t>(i)] = std::clamp(params.drawbars[static_cast<size_t>(i)], 0.0f, 8.0f) / 8.0f;
+        const float norm = std::clamp(params.drawbars[static_cast<size_t>(i)], 0.0f, 8.0f) / 8.0f;
+        dbGains[static_cast<size_t>(i)] = (norm <= 0.001f) ? 0.0f : std::pow(norm, 1.45f);
     }
 
     for (int s = 0; s < numSamples; ++s) {
@@ -547,7 +563,7 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                         if (organChorusMode) {
                             wave = 0.65f * wave + 0.35f * static_cast<float>(std::sin(kTwoPi * ph + 0.45));
                         }
-                        orgSum += wave * g * 0.16f;
+                        orgSum += wave * g * 0.095f;
                     }
                 }
 
@@ -586,7 +602,7 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                 }
 
                 pnoSum += (pnoSum * pnoSum * pnoSum) * 0.08f * v.pianoHammerEnv;
-                pianoSample += pnoSum * v.pianoEnv * touchVel * 0.45f;
+                pianoSample += pnoSum * v.pianoEnv * touchVel * 0.30f;
 
                 v.pianoHammerEnv = std::max(0.0f, v.pianoHammerEnv - invSr * 16.0f);
                 v.pianoEnv = std::max(0.0f, v.pianoEnv - (v.pianoReleasing ? pianoRelRate : pianoDecayRate));
@@ -659,8 +675,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
                     }
 
                     const float stereoDiff = (oscL - oscR) * 0.5f;
-                    synthSampleL += (filtered + stereoDiff) * v.synthEnv * v.velocity * 0.42f;
-                    synthSampleR += (filtered - stereoDiff) * v.synthEnv * v.velocity * 0.42f;
+                    synthSampleL += (filtered + stereoDiff) * v.synthEnv * v.velocity * 0.24f;
+                    synthSampleR += (filtered - stereoDiff) * v.synthEnv * v.velocity * 0.24f;
                 }
             }
 
@@ -681,14 +697,14 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
 
         float orgL = organSf2Active
             ? sf2OrganL_[static_cast<size_t>(s)]
-            : (needOrganSynth ? organSample * params.organLevel : 0.0f);
+            : (needOrganSynth ? organSample * organGain : 0.0f);
         float orgR = organSf2Active
             ? sf2OrganR_[static_cast<size_t>(s)]
-            : (needOrganSynth ? organSample * params.organLevel : 0.0f);
+            : (needOrganSynth ? organSample * organGain : 0.0f);
         if (params.rotaryOn && params.organOn) {
-            const float driveGain = 1.0f + params.rotaryDrive * 2.8f;
-            orgL = fastTanh(orgL * driveGain) / std::max(1.0f, driveGain * 0.55f);
-            orgR = fastTanh(orgR * driveGain) / std::max(1.0f, driveGain * 0.55f);
+            const float driveGain = 1.0f + params.rotaryDrive * 2.4f;
+            orgL = fastTanh(orgL * driveGain) / std::max(1.0f, driveGain * 0.72f);
+            orgR = fastTanh(orgR * driveGain) / std::max(1.0f, driveGain * 0.72f);
 
             const float rotSin = static_cast<float>(std::sin(kTwoPi * rotaryLfoPhase_));
             orgL *= (0.78f + 0.22f * rotSin);
@@ -715,8 +731,8 @@ void NordDspEngine::process(juce::AudioBuffer<float>& buffer,
         processSectionFx(fxChains_[sec], fxChains_[sec].buf, numSamples, params.sectionFx[sec], params.bpm);
     }
 
-    // Sum processed section buses into master output buffer with soft-clip limiter
-    const float masterGain = std::clamp(params.masterLevel, 0.0f, 1.0f);
+    // Sum processed section buses into master output buffer with calibrated audio taper & soft-clip safety
+    const float masterGain = taperLevel(params.masterLevel);
     float* outL = numChannels > 0 ? buffer.getWritePointer(0) : nullptr;
     float* outR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
 
